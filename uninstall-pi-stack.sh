@@ -9,6 +9,19 @@ BUILD_DIR="$HOME/.pi-docker-build"
 IMAGE_NAME="pi-python-dev"
 PID_SHELL_RC="$HOME/.zshrc"
 
+# Захист від самовидалення: якщо скрипт запущено зсередини $SETUP_DIR,
+# крок 5 видалить сам файл, з якого bash читає команди далі — полетить виконання.
+# Тому перезапускаємо копію себе у тимчасовому файлі поза SETUP_DIR.
+if [ "${PI_UNINSTALL_RELAUNCHED:-0}" != "1" ] && [ -n "${0:-}" ]; then
+  _script_dir="$(cd "$(dirname "$0")" && pwd 2>/dev/null || true)"
+  if [ "${_script_dir:-}" = "$SETUP_DIR" ]; then
+    _tmp_self="$(mktemp "${TMPDIR:-/tmp}/pi-uninstall.XXXXXX")"
+    cp "$0" "$_tmp_self"
+    echo "ℹ️ Скрипт запущено зсередини $SETUP_DIR — перезапуск із копії..."
+    PI_UNINSTALL_RELAUNCHED=1 exec bash "$_tmp_self"
+  fi
+fi
+
 echo "========================================="
 echo "🗑  Pi Agent — повне видалення середовища"
 echo "========================================="
@@ -16,7 +29,7 @@ echo ""
 
 # ----- Підтвердження -----
 echo "Буде видалено:"
-echo "  📁 $SETUP_DIR/          (скрипти та конфігурація запуску)"
+echo "  📁 $SETUP_DIR/          (скрипти, конфігурація запуску, каталог моделей)"
 echo "  📁 $PI_HOME/            (налаштування, плагіни, профілі субагентів)"
 echo "  📁 $BUILD_DIR/          (тимчасові файли збірки Docker-образу)"
 echo "  🐳 Docker-образ '$IMAGE_NAME'"
@@ -53,10 +66,9 @@ else
   echo "  ℹ️  Splash не запущений."
 fi
 
-# Видалення PID файлів автозупинки
-for f in /tmp/splash-shutdown.pid /tmp/splash-shutdown.log /tmp/splash-server.log; do
-  rm -f "$f" 2>/dev/null || true
-done
+# Видалення PID файлів автозупинки та кешу list-models.sh
+rm -f /tmp/splash-shutdown.pid /tmp/splash-shutdown.log /tmp/splash-server.log 2>/dev/null || true
+rm -f "${TMPDIR:-/tmp}"/splash-models-cache* 2>/dev/null || true
 echo "  ✅ Тимчасові файли очищено."
 
 # ----- 2. Видалення Docker-образу -----
@@ -102,13 +114,19 @@ fi
 # ----- 6. Видалення аліасу з .zshrc -----
 echo ""
 echo "6/7. Видалення аліасу 'pid' з $PID_SHELL_RC..."
-if [[ -f "$PID_SHELL_RC" ]] && grep -q 'alias pid="$HOME/pi-setup/pid.sh"' "$PID_SHELL_RC" 2>/dev/null; then
-  # Видаляємо 3 рядки: порожній, коментар, сам аліас
-  sed -i '' '/# Pi Agent у контейнері з автозапуском Splash/d' "$PID_SHELL_RC"
-  sed -i '' '/alias pid="$HOME\/pi-setup\/pid.sh"/d' "$PID_SHELL_RC"
-  # Прибираємо додаткові порожні рядки (замінюємо 2+ порожні на один)
-  perl -i -0pe 's/\n{3,}/\n\n/g' "$PID_SHELL_RC"
-  echo "  ✅ Аліус видалено."
+if [[ -f "$PID_SHELL_RC" ]] && grep -qF 'alias pid="$HOME/pi-setup/pid.sh"' "$PID_SHELL_RC" 2>/dev/null; then
+  # Видаляємо рядки коментаря та аліасу (літеральний пошук -F, без regex-ризиків)
+  TMP_RC="$(mktemp)"
+  # || true: grep -v повертає 1, якщо після фільтрації не лишилось жодного рядка
+  # (а .zshrc може містити ТІЛЬКИ аліас Pi) — під set -e це вбиває б скрипт
+  grep -vF \
+    -e '# Pi Agent у контейнері з автозапуском Splash' \
+    -e 'alias pid="$HOME/pi-setup/pid.sh"' \
+    "$PID_SHELL_RC" > "$TMP_RC" || true
+  # Прибираємо додаткові порожні рядки (замінюємо 3+ порожні на 2)
+  perl -i -0pe 's/\n{3,}/\n\n/g' "$TMP_RC"
+  mv "$TMP_RC" "$PID_SHELL_RC"
+  echo "  ✅ Аліас видалено."
 else
   echo "  ℹ️  Аліас не знайдено (або вже видалено)."
 fi
@@ -132,3 +150,8 @@ echo ""
 echo "  Застосуйте зміни оболонки:"
 echo "    source $PID_SHELL_RC"
 echo "========================================="
+
+# Прибрати тимчасову копію себе, якщо перезапускались зсередини SETUP_DIR
+case "${0##*/}" in
+  pi-uninstall.*) rm -f "$0" 2>/dev/null || true ;;
+esac

@@ -20,10 +20,13 @@
 ├── install-plugins.sh     # Модуль плагінів: safety-gate, speed-meter, @tintinweb/pi-subagents
 ├── install-profiles.sh    # Модуль профілів субагентів (Skills): reviewer, tester, architect
 ├── uninstall-pi-stack.sh  # Повне видалення середовища (Docker-образ, конфіги, аліас)
+├── list-models.sh         # Список моделей, які підтримує Splash (з GitHub, з кешем)
+├── models-catalog.conf    # Каталог моделей: контекст та індивідуальні flags запуску
 ├── pid.sh                 # Робочий скрипт запуску агента в проєкті (генерується автоматично)
 └── README.md              # Ця документація
 
 ~/.pi-docker/              # Постійне сховище налаштувань, сесій та плагінів Pi між запусками
+├── models.conf            # Обрана модель + її flags (генерується, читається pid.sh)
 └── agent/
     ├── models.json        # Підключення до Splash (http://localhost:8000/v1, контекст 128K)
     ├── settings.json      # Модель та провайдер за замовчуванням
@@ -40,7 +43,16 @@
    chmod +x ~/pi-setup/*.sh
    ~/pi-setup/install-pi-stack.sh
    ```
-   *(Головний скрипт автоматично збере Docker-образ і викличе `install-plugins.sh` та `install-profiles.sh`).*
+   *(Головний скрипт оновить список моделей з GitHub, **запропонує вибрати модель з інтерактивного меню**, збере Docker-образ і викличе `install-plugins.sh` та `install-profiles.sh`).*
+
+   Опції запуску:
+   ```bash
+   ~/pi-setup/install-pi-stack.sh --model qwen36   # одразу обратити модель з каталогу
+   ~/pi-setup/install-pi-stack.sh --model OWNER/REPO:VARIANT  # довільна модель
+   ~/pi-setup/install-pi-stack.sh --yes            # без запитань (дефолт Qwen4-35B-A3B)
+   ~/pi-setup/install-pi-stack.sh --config-only    # лише конфіги, без збірки Docker
+   ```
+   Дефолтна модель, якщо нічого не вказати: **`unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M`** (128K контексту).
 
 2. Оновіть конфігурацію оболонки:
    ```bash
@@ -51,27 +63,29 @@
 
 ## Як змінити модель, вікно контексту або таймаут
 
-Усі ключові параметри винесені на початок файлу **`~/pi-setup/install-pi-stack.sh`**:
+### Моделі: каталог `~/pi-setup/models-catalog.conf`
+
+Кожна модель має **індивідуальні flags запуску** (`--activations` тощо — узгоджено з docs incoai/splash):
 
 ```bash
-DEFAULT_MODEL="unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
-DEFAULT_MODEL_NAME="Qwen4 35B-A3B (Splash M5 Pro)"
-MAX_CONTEXT_K=128        # Розмір вікна контексту в K (128, 192, 256)
-SPLASH_PORT=8000
-IDLE_DELAY_SEC=180
+# ім'я|model_id|контекст_K|контекст_lang_K|ОЗП_ГБ|flags|нотатка
+"qwen4|unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M|128|128|27|--activations bf16|Дефолт..."
 ```
 
-### Покрокова зміна параметрів:
-1. Відкрийте `~/pi-setup/install-pi-stack.sh` та змініть потрібні змінні (`DEFAULT_MODEL`, `MAX_CONTEXT_K` тощо).
-2. Коректно зупиніть поточний сервер Splash (якщо він зараз активний):
+> ⚠️ Не додавайте глобальний `--activations auto` в `pid.sh`: для Qwen4-35B-A3B та Inkling-2-Mini
+> Splash свідомо дефолтить `bf16` (int8-шляхи не дають виграшу на prefill і псують якість токенів).
+
+### Покрокова зміна моделі:
+1. Перевірте, що є у Splash: `~/pi-setup/list-models.sh` (тягнеться з GitHub, кеш 24 год).
+2. Запустіть інсталятор з novoю моделлю (Docker-образ уже закешований, оновлення конфігів — кілька секунд):
    ```bash
    pkill -TERM -f "server.server.*splash" 2>/dev/null; pkill -TERM -f "splash serve-native" 2>/dev/null
+   ~/pi-setup/install-pi-stack.sh --model qwen36
    ```
-3. Застосуйте нову конфігурацію (оскільки Docker-образ уже закешований, оновлення конфігів триватиме кілька секунд):
-   ```bash
-   ~/pi-setup/install-pi-stack.sh
-   ```
-4. При наступному виклику **`pid`** Splash автоматично підніметься з новими параметрами.
+3. При наступному виклику **`pid`** Splash автоматично підніметься з новою моделлю та її flags.
+
+### Інші параметри (порт, таймаут простою, дефолт контексту для нових моделей):
+винесені на початок файлу **`~/pi-setup/install-pi-stack.sh`** (`SPLASH_PORT`, `IDLE_DELAY_SEC`, `MAX_CONTEXT_K`) — після зміни запустіть інсталятор повторно.
 
 ---
 
@@ -101,6 +115,11 @@ IDLE_DELAY_SEC=180
 * **Оновити профілі субагентів:**
   ```bash
   ~/pi-setup/install-profiles.sh
+  ```
+* **Список підтримуваних моделей Splash** (тягнеться з GitHub, кеш 24 год):
+  ```bash
+  ~/pi-setup/list-models.sh              # таблиця: модель | GGUF ID | MLX ID
+  ~/pi-setup/list-models.sh --format ids # лише GGUF ID для --model
   ```
 * **Логи сервера Splash наживо (швидкість, TTFT, кеш):**
   ```bash
