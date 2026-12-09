@@ -5,10 +5,21 @@ PI_HOME="$HOME/.pi-docker"
 SKILLS_DIR="$PI_HOME/agent/skills"
 
 echo "🎭 Створення профілів субагентів у $SKILLS_DIR..."
-mkdir -p "$SKILLS_DIR/reviewer" "$SKILLS_DIR/tester" "$SKILLS_DIR/architect"
+
+# Запис профілю з бекапом існуючого — щоб повторний запуск
+# не втратив кастомізації користувача
+write_skill() {
+  local name="$1" dir="$SKILLS_DIR/$1"
+  mkdir -p "$dir"
+  if [ -f "$dir/SKILL.md" ]; then
+    cp "$dir/SKILL.md" "$dir/SKILL.md.bak"
+    echo "  ⚠️  Існуючий профіль '$name' збережено як $dir/SKILL.md.bak"
+  fi
+  cat > "$dir/SKILL.md"
+}
 
 # 1. Профіль Code Reviewer
-cat << 'EOF' > "$SKILLS_DIR/reviewer/SKILL.md"
+write_skill reviewer << 'EOF'
 ---
 name: reviewer
 description: Профіль субагента для суворого рев'ю Python-коду, пошуку багів, вразливостей безпеки та проблем продуктивності БД.
@@ -25,7 +36,7 @@ description: Профіль субагента для суворого рев'ю
 EOF
 
 # 2. Профіль QA / Tester
-cat << 'EOF' > "$SKILLS_DIR/tester/SKILL.md"
+write_skill tester << 'EOF'
 ---
 name: tester
 description: Профіль субагента для написання модульних та інтеграційних тестів на pytest і перевірки крайових випадків.
@@ -41,7 +52,7 @@ description: Профіль субагента для написання мод�
 EOF
 
 # 3. Профіль Architect
-cat << 'EOF' > "$SKILLS_DIR/architect/SKILL.md"
+write_skill architect << 'EOF'
 ---
 name: architect
 description: Профіль субагента для аналізу архітектури репозиторію, пошуку залежностей та складання покрокового плану рефакторингу.

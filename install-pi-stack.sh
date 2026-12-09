@@ -67,12 +67,12 @@ fi
 # 1/8. Копіювання допоміжних файлів у SETUP_DIR
 echo "1/8. Копіювання допоміжних файлів у $SETUP_DIR..."
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-for f in models-catalog.conf list-models.sh; do
+for f in models-catalog.conf list-models.sh install-plugins.sh install-profiles.sh README.md; do
   if [ -f "$SCRIPT_DIR/$f" ]; then
     if [ "$SCRIPT_DIR/$f" != "$SETUP_DIR/$f" ]; then
       cp "$SCRIPT_DIR/$f" "$SETUP_DIR/$f"
     fi
-    [ "$f" = "list-models.sh" ] && chmod +x "$SETUP_DIR/list-models.sh"
+    case "$f" in *.sh) chmod +x "$SETUP_DIR/$f" ;; esac
   fi
 done
 
@@ -84,6 +84,8 @@ if [ -f "$CATALOG_FILE" ]; then
 fi
 
 catalog_entry_field() { printf '%s' "$1" | cut -d'|' -f"$2"; }
+# Екранування для вставки рядка у JSON-значення (захист від " у назвах моделей)
+json_escape() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 
 catalog_find() { # $1 = ім'я або id; друкує запис або повертає 1
   local entry e id nm
@@ -192,7 +194,7 @@ if [ -n "$SELECTED_ENTRY" ]; then
   MODEL_FLAGS="$(catalog_entry_field "$SELECTED_ENTRY" 6)"
   MODEL_CTX="$(catalog_entry_field "$SELECTED_ENTRY" 3)"
   MODEL_RAM_GB="$(catalog_entry_field "$SELECTED_ENTRY" 5)"
-  case "$MODEL_CTX" in ''|*[!0-9a]*) MODEL_CTX="auto" ;; esac
+  case "$MODEL_CTX" in ''|*[!0-9]*) MODEL_CTX="auto" ;; esac
   # Читабельна назва: сімейство з GitHub-списку, інакше ім'я з каталогу
   FAMILY_NAME="$(printf '%s\n' "$LIST_TSV" | awk -F'\t' -v id="$DEFAULT_MODEL" '$2 == id { print $1; exit }')"
   [ -n "$FAMILY_NAME" ] || FAMILY_NAME="$(catalog_entry_field "$SELECTED_ENTRY" 1)"
@@ -216,7 +218,7 @@ echo "3/8. Налаштування моделі за замовчуванням
 cat << EOF > "$PI_HOME/agent/settings.json"
 {
   "defaultProvider": "splash",
-  "defaultModel": "$DEFAULT_MODEL",
+  "defaultModel": "$(json_escape "$DEFAULT_MODEL")",
   "compaction": {
     "enabled": true,
     "reserveTokens": 45000,
@@ -238,8 +240,8 @@ cat << EOF > "$PI_HOME/agent/models.json"
       },
       "models": [
         {
-          "id": "$DEFAULT_MODEL",
-          "name": "$DEFAULT_MODEL_NAME",
+          "id": "$(json_escape "$DEFAULT_MODEL")",
+          "name": "$(json_escape "$DEFAULT_MODEL_NAME")",
           "contextWindow": $MAX_CONTEXT_TOKENS,
           "maxTokens": 16384
         }
@@ -256,9 +258,10 @@ cat > "$PI_HOME/models.conf" << EOF
 # Не редагуйте вручну: змініть каталог models-catalog.conf та перевстановіть,
 # або скористайтесь switch-model.sh (у майбутньому)
 SPLASH_MODEL="$DEFAULT_MODEL"
-SPLASH_MODEL_NAME="$DEFAULT_MODEL_NAME"
+# Назва/flags читаються як shell-код у pid.sh — прибираємо лапки та слеші, щоб не зламати source
+SPLASH_MODEL_NAME="$(printf '%s' "$DEFAULT_MODEL_NAME" | tr -d '"\\')"
 SPLASH_CONTEXT_K="$MODEL_CTX"
-SPLASH_EXTRA_ARGS="$MODEL_FLAGS"
+SPLASH_EXTRA_ARGS="$(printf '%s' "$MODEL_FLAGS" | tr -d '"')"
 EOF
 
 echo "4/8. Створення скрипту запуску $SETUP_DIR/pid.sh..."
@@ -322,7 +325,16 @@ cleanup() {
   fi
 }
 
-trap cleanup EXIT INT TERM
+_CLEANED=0
+
+cleanup_guarded() {
+  [ "$_CLEANED" -eq 1 ] && return 0
+  _CLEANED=1
+  cleanup
+}
+
+trap 'cleanup_guarded; exit 130' INT TERM
+trap cleanup_guarded EXIT
 cancel_scheduled_shutdown
 
 # Перевірка та запуск OrbStack
@@ -339,11 +351,14 @@ if ! curl -s "http://localhost:${SPLASH_PORT}/v1/models" >/dev/null 2>&1; then
     exit 1
   fi
 
+  # Нечіткі значення (помилкові записи в models.conf) → auto, а не падіння арифметики
+  case "$SPLASH_CONTEXT_K" in ''|*[!0-9]*) SPLASH_CONTEXT_K="auto" ;; esac
   echo "🚀 Запускаю Splash ($SPLASH_MODEL, контекст $SPLASH_CONTEXT_K) у фоні на порту $SPLASH_PORT..."
   # Індивідуальні flags моделі з models.conf (безпечне розкриття під set -u)
   SPLASH_MODEL_ARGS=()
   if [ -n "$SPLASH_EXTRA_ARGS" ]; then
-    SPLASH_MODEL_ARGS=($SPLASH_EXTRA_ARGS)
+    # read -ra: розкриття без glob-розширення і без зламаних лапок
+    read -ra SPLASH_MODEL_ARGS <<< "$SPLASH_EXTRA_ARGS"
   fi
   SPLASH_CONTEXT_ARGS=()
   if [ "$SPLASH_CONTEXT_K" != "auto" ]; then
@@ -381,6 +396,13 @@ if ! curl -s "http://localhost:${SPLASH_PORT}/v1/models" >/dev/null 2>&1; then
     fi
   done
   echo -e "\n✅ Splash готовий до роботи!"
+else
+  # Сервер на порту вже відповідає — переконатись, що це саме Splash, а не чужий сервіс
+  if ! pgrep -f "splash serve" >/dev/null 2>&1; then
+    echo "❌ Порт $SPLASH_PORT зайнятий іншим сервісом (не Splash)."
+    echo "   Звільніть порт або змініть SPLASH_PORT у install-pi-stack.sh."
+    exit 1
+  fi
 fi
 
 # Запуск контейнера з Pi Agent у режимі --net=host

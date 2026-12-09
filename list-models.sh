@@ -9,7 +9,7 @@ RAW_URL="https://raw.githubusercontent.com/incoai/splash/main/README.md"
 CACHE_FILE="${TMPDIR:-/tmp}/splash-models-cache.txt"
 CACHE_TTL_SEC=86400  # 24 години
 
-FORMAT="table"   # table | ids | json
+FORMAT="table"   # table | ids | tsv | json
 FORCE=0
 
 usage() {
@@ -31,7 +31,7 @@ USAGE
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --format) FORMAT="${2:?--format вимагає значення: table|ids|json}"; shift 2 ;;
+    --format) FORMAT="${2:?--format вимагає значення: table|ids|tsv|json}"; shift 2 ;;
     --format=*) FORMAT="${1#*=}"; shift ;;
     --refresh) FORCE=1; shift ;;
     -h|--help) usage; exit 0 ;;

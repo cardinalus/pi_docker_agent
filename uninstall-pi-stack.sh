@@ -12,7 +12,8 @@ PID_SHELL_RC="$HOME/.zshrc"
 # Захист від самовидалення: якщо скрипт запущено зсередини $SETUP_DIR,
 # крок 5 видалить сам файл, з якого bash читає команди далі — полетить виконання.
 # Тому перезапускаємо копію себе у тимчасовому файлі поза SETUP_DIR.
-if [ "${PI_UNINSTALL_RELAUNCHED:-0}" != "1" ] && [ -n "${0:-}" ]; then
+# [ -f "$0" ]: не робимо цього для source/пайпу ($0 = "bash" — копіювати нічого).
+if [ "${PI_UNINSTALL_RELAUNCHED:-0}" != "1" ] && [ -f "${0:-}" ]; then
   _script_dir="$(cd "$(dirname "$0")" && pwd 2>/dev/null || true)"
   if [ "${_script_dir:-}" = "$SETUP_DIR" ]; then
     _tmp_self="$(mktemp "${TMPDIR:-/tmp}/pi-uninstall.XXXXXX")"
@@ -21,6 +22,11 @@ if [ "${PI_UNINSTALL_RELAUNCHED:-0}" != "1" ] && [ -n "${0:-}" ]; then
     PI_UNINSTALL_RELAUNCHED=1 exec bash "$_tmp_self"
   fi
 fi
+
+# Прибрати тимчасову копію себе при будь-якому завершенні (навіть при помилці)
+case "${0##*/}" in
+  pi-uninstall.*) trap 'rm -f "$0" 2>/dev/null || true' EXIT ;;
+esac
 
 echo "========================================="
 echo "🗑  Pi Agent — повне видалення середовища"
@@ -34,9 +40,12 @@ echo "  📁 $PI_HOME/            (налаштування, плагіни, п�
 echo "  📁 $BUILD_DIR/          (тимчасові файли збірки Docker-образу)"
 echo "  🐳 Docker-образ '$IMAGE_NAME'"
 echo "  🔌 Аліас 'pid' у $PID_SHELL_RC"
-echo "  🧹 Тимчасові файли (/tmp/splash-*)"
+echo "  🧹 Тимчасові файли (splash-логи, PID-файли автозупинки, кеш моделей)"
 echo ""
-read -p "Продовжити? (yes/no): " confirm
+if ! read -r -p "Продовжити? (yes/no): " confirm; then
+  echo "❌ Скасовано (stdin закрито — неінтерактивний запуск)."
+  exit 0
+fi
 if [[ "$confirm" != "yes" ]]; then
   echo "❌ Скасовано."
   exit 0
@@ -50,7 +59,8 @@ echo "1/7. Зупинка активних процесів..."
 ACTIVE_CONTAINERS=$(docker ps -q --filter "label=pi-agent-session=true" 2>/dev/null || true)
 if [[ -n "$ACTIVE_CONTAINERS" ]]; then
   echo "  ⏹  Зупиняю контейнери Pi Agent..."
-  echo "$ACTIVE_CONTAINERS" | xargs docker stop
+  # || echo: контейнер міг зупинитись паралельно — не обриваємо видалення під set -e
+  echo "$ACTIVE_CONTAINERS" | xargs docker stop || echo "  ⚠️  Деякі контейнери не зупинено — продовжую видалення."
 else
   echo "  ℹ️  Активних контейнерів Pi Agent не знайдено."
 fi
@@ -68,15 +78,19 @@ fi
 
 # Видалення PID файлів автозупинки та кешу list-models.sh
 rm -f /tmp/splash-shutdown.pid /tmp/splash-shutdown.log /tmp/splash-server.log 2>/dev/null || true
-rm -f "${TMPDIR:-/tmp}"/splash-models-cache* 2>/dev/null || true
+rm -f "${TMPDIR:-/tmp}"/splash-models-cache* /tmp/splash-models-cache* 2>/dev/null || true
 echo "  ✅ Тимчасові файли очищено."
 
 # ----- 2. Видалення Docker-образу -----
 echo ""
 echo "2/7. Видалення Docker-образу '$IMAGE_NAME'..."
 if docker image inspect "$IMAGE_NAME" >/dev/null 2>&1; then
-  docker rmi "$IMAGE_NAME" --force
-  echo "  ✅ Образ видалено."
+  # образ міг бути задіяний іншим контейнером — не перериваємо видалення у разі помилки
+  if docker rmi "$IMAGE_NAME" --force; then
+    echo "  ✅ Образ видалено."
+  else
+    echo "  ⚠️  Образ не вдалося видалити (можливо, задіяний іншим контейнером) — продовжую."
+  fi
 else
   echo "  ℹ️  Образ не знайдено."
 fi
@@ -123,8 +137,8 @@ if [[ -f "$PID_SHELL_RC" ]] && grep -qF 'alias pid="$HOME/pi-setup/pid.sh"' "$PI
     -e '# Pi Agent у контейнері з автозапуском Splash' \
     -e 'alias pid="$HOME/pi-setup/pid.sh"' \
     "$PID_SHELL_RC" > "$TMP_RC" || true
-  # Прибираємо додаткові порожні рядки (замінюємо 3+ порожні на 2)
-  perl -i -0pe 's/\n{3,}/\n\n/g' "$TMP_RC"
+  # mktemp створює файл із mode 600 — повертаємо звичайні права для .zshrc
+  chmod 644 "$TMP_RC"
   mv "$TMP_RC" "$PID_SHELL_RC"
   echo "  ✅ Аліас видалено."
 else
@@ -135,7 +149,8 @@ fi
 echo ""
 echo "7/7. Додаткова очистка Docker?"
 echo "  (видалить всі зупинені контейнери, необов'язкові образи та кеш)"
-read -p "  Виконати docker system prune? (yes/no): " prune_confirm
+prune_confirm="no"
+read -r -p "  Виконати docker system prune? (yes/no): " prune_confirm || true
 if [[ "$prune_confirm" == "yes" ]]; then
   docker system prune -f
   echo "  ✅ Docker-кеш очищено."
@@ -150,8 +165,3 @@ echo ""
 echo "  Застосуйте зміни оболонки:"
 echo "    source $PID_SHELL_RC"
 echo "========================================="
-
-# Прибрати тимчасову копію себе, якщо перезапускались зсередини SETUP_DIR
-case "${0##*/}" in
-  pi-uninstall.*) rm -f "$0" 2>/dev/null || true ;;
-esac

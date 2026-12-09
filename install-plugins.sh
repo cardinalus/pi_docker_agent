@@ -14,6 +14,7 @@ import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 
 const FORBIDDEN_PATHS = [
   /(^|\/)\.env(\.|$)/i,
+  /\.env(\.[a-z0-9]+)?$/i,          // будь-які *.env та .env.* (app.env, .env.local тощо)
   /(^|\/)\.ssh(\/|$)/i,
   /(^|\/)\.aws(\/|$)/i,
   /\.(pem|key|p12|pfx)$/i,
@@ -22,8 +23,13 @@ const FORBIDDEN_PATHS = [
 ];
 
 const FORBIDDEN_BASH = [
-  /\b(cat|less|more|head|tail|bat|grep|rg|sed|awk|cp|mv|base64)\b[^\n]*(\.env(\.[a-z]+)?|\.ssh|\.aws|\.(pem|key))\b/i,
-  /\b(printenv|env)\b\s*$/i,
+  // читання секретів через будь-яку з цих утиліт (включно з secrets.*/prod.*)
+  /\b(cat|less|more|head|tail|bat|grep|rg|sed|awk|cp|mv|base64|xxd|od|strings)\b[^\n]*(\.env(\.[a-z0-9]+)?|\.ssh|\.aws|\.(pem|key)|secrets?\.(json|ya?ml)|prod(uction)?\.(ya?ml|json|toml|ini))\b/i,
+  // env/printenv як команда-дамп (env, env | grep, printenv, "env" у sh -c);
+  // НЕ чіпаємо: шляхи (/usr/bin/env), легітимні env VAR=1 cmd, згадки "env" у тексті
+  /(^|[\s|;>&("])(sudo\s+)?(printenv|env)\s*(\||["';]|$)/i,
+  // запис на .env: echo > .env, tee .env, cp/mv/rsync на .env
+  /(\>|tee\b|cp\b|mv\b|rsync\b)[^\n]*\.env(\.[a-z0-9]+)?(\s|$)/i,
 ];
 
 const CONFIRM_BASH = [
@@ -91,6 +97,10 @@ export default function (pi: ExtensionAPI) {
     if (event.toolName.includes("sql") || event.toolName.includes("postgres")) {
       const query = JSON.stringify(event.input);
       if (/\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE)\b/i.test(query)) {
+        if (!ctx.hasUI) {
+          // print/JSON-режим: confirm неможливий — блокуємо замість падіння розширення
+          return { block: true, reason: "Заблоковано правилом безпеки: зміни в БД через MCP потребують інтерактивного підтвердження." };
+        }
         const approved = await ctx.ui.confirm(
           "⚠️ Зміна даних у БД через MCP",
           `Агент хоче виконати запит:\n\n  ${query}\n\nДозволити?`
@@ -163,6 +173,11 @@ EOF
 
 # 3. Встановлення зовнішніх npm-пакетів Pi всередині контейнера
 echo "  -> Встановлення пакету субагентів (@tintinweb/pi-subagents)..."
+if ! docker image inspect "$IMAGE_NAME" >/dev/null 2>&1; then
+  echo "❌ Docker-образ '$IMAGE_NAME' не знайдено." >&2
+  echo "   Спершу запустіть install-pi-stack.sh (він збере образ) і повторіть спробу." >&2
+  exit 1
+fi
 docker run --rm \
   -v "$PI_HOME:/home/node/.pi" \
   "$IMAGE_NAME" install npm:@tintinweb/pi-subagents
