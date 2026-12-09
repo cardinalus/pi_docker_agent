@@ -76,6 +76,12 @@ for f in models-catalog.conf list-models.sh install-plugins.sh install-profiles.
   fi
 done
 
+# Каталог плагінів (розширення, профілі, список npm-пакетів)
+if [ -d "$SCRIPT_DIR/plugins" ]; then
+  rm -rf "$SETUP_DIR/plugins"
+  cp -R "$SCRIPT_DIR/plugins" "$SETUP_DIR/plugins"
+fi
+
 # Завантаження каталогу моделей (нечинковий: якщо файлу немає — дефолтна модель)
 MODELS_CATALOG=()
 if [ -f "$CATALOG_FILE" ]; then
@@ -474,7 +480,12 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 COPY --from=docker:cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker:cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 
-RUN npm install -g @mariozechner/pi-coding-agent
+# Пакети встановлюються сюди як root: у runtime-контейнері користувач 'node'
+# не має прав на запис /usr/local/lib/node_modules, а контейнер --rm
+# втрачає будь-що, встановлене всередині.
+# Увага: @mariozechner/pi-coding-agent задепреейчено — тільки @earendil-works/*.
+RUN npm install -g @earendil-works/pi-coding-agent @tintinweb/pi-subagents
+
 
 USER node
 WORKDIR /workspace

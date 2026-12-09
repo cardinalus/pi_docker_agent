@@ -17,9 +17,18 @@
 ```text
 ~/pi-setup/
 ├── install-pi-stack.sh    # Головний інсталятор: змінні налаштувань, конфіги, Docker-образ, аліас
-├── install-plugins.sh     # Модуль плагінів: safety-gate, speed-meter, @tintinweb/pi-subagents
-├── install-profiles.sh    # Модуль профілів субагентів (Skills): reviewer, tester, architect
-├── uninstall-pi-stack.sh  # Повне видалення середовища (Docker-образ, конфіги, аліас)
+├── install-plugins.sh     # Модуль плагінів: копіює plugins/extensions + реєструє plugins/packages.txt
+├── install-profiles.sh    # Модуль профілів субагентів: копіює plugins/skills
+├── plugins/               # Джерело плагінів (редагуйте тут, не у скриптах!)
+│   ├── extensions/        # Локальні розширення Pi (.ts)
+│   │   ├── safety-gate.ts
+│   │   └── speed-meter.ts
+│   ├── skills/            # Профілі субагентів (кожен — каталог із SKILL.md)
+│   │   ├── reviewer/SKILL.md
+│   │   ├── tester/SKILL.md
+│   │   └── architect/SKILL.md
+│   └── packages.txt       # npm-пакети Pi для реєстрації (по одному на рядок)
+├── uninstall-pi-stack.sh  # Повне видалення середовища (Docker-образ, конфіги, бекапи, аліас)
 ├── list-models.sh         # Список моделей, які підтримує Splash (з GitHub, з кешем)
 ├── models-catalog.conf    # Каталог моделей: контекст та індивідуальні flags запуску
 ├── pid.sh                 # Робочий скрипт запуску агента в проєкті (генерується автоматично)
@@ -29,9 +38,9 @@
 ├── models.conf            # Обрана модель + її flags (генерується, читається pid.sh)
 └── agent/
     ├── models.json        # Підключення до Splash (http://localhost:8000/v1, контекст 128K)
-    ├── settings.json      # Модель та провайдер за замовчуванням
-    ├── extensions/        # Локальні плагіни (safety-gate.ts, speed-meter.ts)
-    └── skills/            # Профілі субагентів (reviewer, tester, architect)
+    ├── settings.json      # Модель, провайдер та масив packages (npm-пакети)
+    ├── extensions/        # Встановлені розширення (+ *.bak — бекапи ваших кастомізацій)
+    └── skills/            # Встановлені профілі субагентів (+ *.bak)
 ```
 
 ---
@@ -58,6 +67,43 @@
    ```bash
    source ~/.zshrc
    ```
+
+---
+
+## Плагіни: як додавати та оновлювати
+
+### Локальні розширення та профілі — без перезбірки образу
+
+1. Відредагуйте файл у **`~/pi-setup/plugins/`** (або покладіть новий):
+   * розширення — `plugins/extensions/ваш-плагін.ts`;
+   * профіль субагента — `plugins/skills/ім'я/SKILL.md`;
+   * npm-пакет — новий рядок у `plugins/packages.txt` (формат як аргумент `pi install`, наприклад `npm:@foo/bar`).
+2. Запустіть `~/pi-setup/install-plugins.sh` (та/або `install-profiles.sh`).
+
+Поведінка інсталяції:
+* Якщо цільовий файл уже існує **і відрізняється** — ваша копія зберігається як `*.bak` (бекапи видаляються разом із `~/.pi-docker` при деінсталяції).
+* Якщо у `~/.pi-docker/agent/` є файли, яких немає в `plugins/` («сироти») — скрипт перелічить їх і **запитає**, чи видалити (у неінтерактивному режимі лишає).
+
+### npm-пакети (`@tintinweb/pi-subagents`) — тільки через перезбірку образу
+
+> ⚠️ Pi та плагіни встановлюються **всередину Docker-образу як root** під час збірки
+> (`RUN npm install -g @earendil-works/pi-coding-agent @tintinweb/pi-subagents`).
+> Тому **не запускайте `pi install` / `pi update` для npm-пакетів усередині контейнера**:
+> там користувач `node` не має прав на `/usr/local/lib/node_modules` (EACCES), а контейнер
+> `--rm` у будь-якому разі втратив би результат. `install-plugins.sh` лише **реєструє**
+> пакети з `plugins/packages.txt` у масив `packages` файла `settings.json` (ідемпотентно).
+>
+> ℹ️ Пакет pi: канонічне ім'я — **`@earendil-works/pi-coding-agent`**; старе
+> `@mariozechner/pi-coding-agent` задепреейчене, а peerDeps `pi-subagents` вимагають саме earendil-works.
+
+**Оновити версію npm-пакета:** відредагуйте версію/список у Dockerfile-кроці `install-pi-stack.sh`
+(або просто запустіть інсталятор повторно для актуальних версій) → образ перебудується → `/reload` або новий `pid`.
+Для одноразового тесту без перезбірки: `pid -e npm:@tintinweb/pi-subagents@<версія>`.
+
+### Застосування змін у активній сесії
+
+* `.ts`-розширення з `extensions/` — гарячий **`/reload`** у чаті Pi.
+* npm-пакети — підхоплюються на старті сесії (новий `pid`).
 
 ---
 
@@ -117,7 +163,7 @@
 
 ## Обслуговування та корисні команди
 
-* **Оновити або додати плагіни** (без перезбірки Docker-образу):
+* **Оновити або додати розширення/профілі** (без перезбірки Docker-образу — див. розділ «Плагіни»):
   ```bash
   ~/pi-setup/install-plugins.sh
   ```
@@ -142,7 +188,7 @@
   ```bash
   pkill -TERM -f "server.server.*splash" 2>/dev/null; pkill -TERM -f "splash serve-native" 2>/dev/null
   ```
-* **Перезавантажити плагіни в активному чаті Pi:** `/reload`
+* **Перезавантажити .ts-плагіни в активному чаті Pi:** `/reload`
 
 ---
 
@@ -161,7 +207,7 @@ chmod +x ~/pi-setup/uninstall-pi-stack.sh
 |---|---|---|
 | 1 | Зупинка процесів | Контейнери Pi Agent, сервер Splash, PID-файли автозупинки |
 | 2 | Docker-образ | `pi-python-dev` |
-| 3 | Конфіги Pi | `~/.pi-docker/` (models.json, settings.json, extensions, skills) |
+| 3 | Конфіги Pi | `~/.pi-docker/` (models.json, settings.json, extensions, skills, **бекапи `*.bak`**) |
 | 4 | Збірка | `~/.pi-docker-build/` (Dockerfile) |
 | 5 | Інсталятор | `~/pi-setup/` (pid.sh, інші скрипти) |
 | 6 | Аліас | `alias pid=...` + коментар з `~/.zshrc` |

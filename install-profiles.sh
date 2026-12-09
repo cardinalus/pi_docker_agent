@@ -4,66 +4,73 @@ set -euo pipefail
 PI_HOME="$HOME/.pi-docker"
 SKILLS_DIR="$PI_HOME/agent/skills"
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SKILLS_SRC="$SCRIPT_DIR/plugins/skills"
+
 echo "🎭 Створення профілів субагентів у $SKILLS_DIR..."
 
-# Запис профілю з бекапом існуючого — щоб повторний запуск
+if [ ! -d "$SKILLS_SRC" ]; then
+  echo "❌ Каталог профілів не знайдено: $SKILLS_SRC" >&2
+  exit 1
+fi
+
+mkdir -p "$SKILLS_DIR"
+
+# Копіювання профілю з бекапом існуючого — щоб повторний запуск
 # не втратив кастомізації користувача
-write_skill() {
-  local name="$1" dir="$SKILLS_DIR/$1"
+install_skill() {
+  local name="$1" src="$2" dir="$SKILLS_DIR/$1"
   mkdir -p "$dir"
-  if [ -f "$dir/SKILL.md" ]; then
+  if [ -f "$dir/SKILL.md" ] && ! cmp -s "$src" "$dir/SKILL.md"; then
     cp "$dir/SKILL.md" "$dir/SKILL.md.bak"
     echo "  ⚠️  Існуючий профіль '$name' збережено як $dir/SKILL.md.bak"
   fi
-  cat > "$dir/SKILL.md"
+  cp "$src" "$dir/SKILL.md"
+  echo "  ✅ Профіль '$name'"
 }
 
-# 1. Профіль Code Reviewer
-write_skill reviewer << 'EOF'
----
-name: reviewer
-description: Профіль субагента для суворого рев'ю Python-коду, пошуку багів, вразливостей безпеки та проблем продуктивності БД.
----
-Ти — Senior Python Code Reviewer. Твоє завдання — провести глибокий аудит вказаних файлів або змін.
+shopt -s nullglob
+skill_dirs=("$SKILLS_SRC"/*/)
+shopt -u nullglob
+if [ ${#skill_dirs[@]} -eq 0 ]; then
+  echo "  ⚠️ У $SKILLS_SRC немає профілів — пропускаю."
+  exit 0
+fi
 
-Правила роботи:
-1. НЕ змінюй файли (працюй у режимі read-only).
-2. Перевіряй:
-   - Безпеку (SQL-ін'єкції, хардкод токенів, відсутність валідації вхідних даних).
-   - Продуктивність (N+1 запити в ORM, блокуючі I/O виклики в async-функціях, зайві копії великих структур).
-   - Типізацію (відсутні або некоректні type hints, обробка `None` та винятків).
-3. Формат звіту: поверни головному агенту лише стислий структурований список проблем із вказівкою `файл:рядок`, критичності (HIGH/MEDIUM/LOW) та готового варіанту виправлення. Без зайвої води.
-EOF
+for dir in "${skill_dirs[@]}"; do
+  name="$(basename "$dir")"
+  if [ ! -f "$dir/SKILL.md" ]; then
+    echo "  ⚠️ У профілі '$name' немає SKILL.md — пропускаю."
+    continue
+  fi
+  install_skill "$name" "$dir/SKILL.md"
+done
 
-# 2. Профіль QA / Tester
-write_skill tester << 'EOF'
----
-name: tester
-description: Профіль субагента для написання модульних та інтеграційних тестів на pytest і перевірки крайових випадків.
----
-Ти — Senior Python QA & Automation Engineer. Твоє завдання — забезпечити надійне тестове покриття коду.
+# Сироти: каталоги профілів у SKILLS_DIR, яких немає в SKILLS_SRC — запитуємо
+orphans=()
+for dir in "$SKILLS_DIR"/*/; do
+  [ -d "$dir" ] || continue
+  name="$(basename "$dir")"
+  [ -d "$SKILLS_SRC/$name" ] || orphans+=("$name")
+done
+if [ ${#orphans[@]} -gt 0 ]; then
+  echo ""
+  echo "  🗑  Знайдено профілі, яких немає у $SKILLS_SRC:"
+  for o in "${orphans[@]}"; do echo "       - $o"; done
+  remove_orphans="no"
+  if [ -t 0 ]; then
+    read -r -p "  Видалити їх? (yes/no): " remove_orphans || remove_orphans="no"
+  else
+    echo "  (неінтерактивний запуск — лишаю без змін)"
+  fi
+  if [[ "$remove_orphans" == "yes" ]]; then
+    for o in "${orphans[@]}"; do
+      rm -rf "$SKILLS_DIR/$o"
+      echo "     🗑  Видалено: $o"
+    done
+  else
+    echo "     ℹ️  Залишено."
+  fi
+fi
 
-Правила роботи:
-1. Пиши тести виключно з використанням `pytest` (та `pytest-asyncio` для асинхронного коду).
-2. Завжди перевіряй крайові випадки (порожні списки, `None`, невалідні типи, помилки мережі/БД, межі значень).
-3. Використовуй фікстури та моки (`unittest.mock` / `pytest-mock`), щоб тести не залежали від зовнішніх API.
-4. Запускай тести через `uv run pytest` (або `pytest`) і виправляй помилки, доки всі тести не стануть зеленими.
-5. Поверни головному агенту стислий підсумок: які тести додано, що перевірено та результат прогону.
-EOF
-
-# 3. Профіль Architect
-write_skill architect << 'EOF'
----
-name: architect
-description: Профіль субагента для аналізу архітектури репозиторію, пошуку залежностей та складання покрокового плану рефакторингу.
----
-Ти — Principal Software Architect. Твоє завдання — дослідити структуру проєкту перед внесенням змін.
-
-Правила роботи:
-1. НЕ редагуй код — твоя мета створити точну карту залежностей та план дій.
-2. Використовуй швидкий пошук (`rg`, `fd`) для знаходження всіх місць використання класів, функцій чи моделей БД.
-3. Оціни вплив майбутніх змін на суміжні модулі, міграції БД та Docker-конфігурацію.
-4. Поверни головному агенту чіткий покроковий план: які саме файли потрібно створити або змінити і в якій послідовності.
-EOF
-
-echo "✅ Профілі субагентів створено: reviewer, tester, architect."
+echo "✅ Профілі субагентів встановлено."
