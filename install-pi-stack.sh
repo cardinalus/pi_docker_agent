@@ -6,9 +6,9 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 # ==========================================
 # ОСНОВНІ НАЛАШТУВАННЯ (редагувати тут)
 # ==========================================
-DEFAULT_MODEL="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"
-DEFAULT_MODEL_NAME="Qwen3.6 35B-A3B (Splash M5 Pro)"
-MAX_CONTEXT_K=256        # Розмір вікна контексту в K (128, 192, 256)
+DEFAULT_MODEL="unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
+DEFAULT_MODEL_NAME="Qwen4 35B-A3B (Splash M5 Pro)"
+MAX_CONTEXT_K=128        # Розмір вікна контексту в K (128, 192, 256)
 SPLASH_PORT=8000
 IDLE_DELAY_SEC=180
 
@@ -34,7 +34,12 @@ echo "1/6. Налаштування моделі за замовчуванням
 cat << EOF > "$PI_HOME/agent/settings.json"
 {
   "defaultProvider": "splash",
-  "defaultModel": "$DEFAULT_MODEL"
+  "defaultModel": "$DEFAULT_MODEL",
+  "compaction": {
+    "enabled": true,
+    "reserveTokens": 45000,
+    "keepRecentTokens": 30000
+  }
 }
 EOF
 
@@ -143,6 +148,8 @@ if ! curl -s "http://localhost:${SPLASH_PORT}/v1/models" >/dev/null 2>&1; then
     --model "$MODEL" \
     --language-only \
     --max-context "$MAX_CONTEXT" \
+    --kv-format int8 \
+    --activations auto \
     --persistent-cache \
     --idle-release off > "$SPLASH_LOG" 2>&1 &
 
@@ -165,11 +172,25 @@ if ! curl -s "http://localhost:${SPLASH_PORT}/v1/models" >/dev/null 2>&1; then
 fi
 
 # Запуск контейнера з Pi Agent у режимі --net=host
+# Захист docker.sock: якщо сокет ще не створений (OrbStack щойно стартував),
+# контейнер запускається без DooD замість падіння скрипта
+DOCKER_SOCK="/var/run/docker.sock"
+DOCKER_EXTRA_ARGS=()
+if [ -S "$DOCKER_SOCK" ]; then
+  # GID групи сокета (BSD-синтаксис stat у macOS); пустий, якщо не визначити
+  DOCKER_GID="$(stat -f '%g' "$DOCKER_SOCK" 2>/dev/null || true)"
+  DOCKER_EXTRA_ARGS=(-v "$DOCKER_SOCK:$DOCKER_SOCK")
+  if [[ "$DOCKER_GID" =~ ^[0-9]+$ ]]; then
+    DOCKER_EXTRA_ARGS=(--group-add "$DOCKER_GID" "${DOCKER_EXTRA_ARGS[@]}")
+  fi
+else
+  echo "⚠️ Увага: $DOCKER_SOCK не знайдено — контейнер буде запущено без підтримки Docker-in-Docker."
+fi
+
 docker run -it --rm \
   --net=host \
   --label "pi-agent-session=true" \
-  --group-add "$(stat -f '%g' /var/run/docker.sock)" \
-  -v /var/run/docker.sock:/var/run/docker.sock \
+  ${DOCKER_EXTRA_ARGS[@]+"${DOCKER_EXTRA_ARGS[@]}"} \
   -v "$(pwd):$(pwd)" \
   -w "$(pwd)" \
   -v "$PI_HOME:/home/node/.pi" \

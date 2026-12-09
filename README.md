@@ -1,6 +1,6 @@
 # Локальний Pi Agent у Docker (OrbStack + Splash + M5 Pro)
 
-Модульний комплект для розгортання та відтворення ізольованого середовища розробки на базі **Pi Coding Agent**, локального рушія **Splash** (модель за замовчуванням `unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M`, контекст **256K**) та контейнерів **OrbStack** із підтримкою Python (`uv`), Docker-in-Docker (DooD) та паралельних субагентів.
+Модульний комплект для розгортання та відтворення ізольованого середовища розробки на базі **Pi Coding Agent**, локального рушія **Splash** (модель за замовчуванням `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M`, контекст **128K**) та контейнерів **OrbStack** із підтримкою Python (`uv`), Docker-in-Docker (DooD) та паралельних субагентів.
 
 ## Системні вимоги
 
@@ -25,7 +25,7 @@
 
 ~/.pi-docker/              # Постійне сховище налаштувань, сесій та плагінів Pi між запусками
 └── agent/
-    ├── models.json        # Підключення до Splash (http://localhost:8000/v1, контекст 256K)
+    ├── models.json        # Підключення до Splash (http://localhost:8000/v1, контекст 128K)
     ├── settings.json      # Модель та провайдер за замовчуванням
     ├── extensions/        # Локальні плагіни (safety-gate.ts, speed-meter.ts)
     └── skills/            # Профілі субагентів (reviewer, tester, architect)
@@ -54,9 +54,9 @@
 Усі ключові параметри винесені на початок файлу **`~/pi-setup/install-pi-stack.sh`**:
 
 ```bash
-DEFAULT_MODEL="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"
-DEFAULT_MODEL_NAME="Qwen3.6 35B-A3B (Splash M5 Pro)"
-MAX_CONTEXT_K=256        # Розмір вікна контексту в K (128, 192, 256)
+DEFAULT_MODEL="unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
+DEFAULT_MODEL_NAME="Qwen4 35B-A3B (Splash M5 Pro)"
+MAX_CONTEXT_K=128        # Розмір вікна контексту в K (128, 192, 256)
 SPLASH_PORT=8000
 IDLE_DELAY_SEC=180
 ```
