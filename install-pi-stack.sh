@@ -67,7 +67,7 @@ fi
 # 1/8. Копіювання допоміжних файлів у SETUP_DIR
 echo "1/8. Копіювання допоміжних файлів у $SETUP_DIR..."
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-for f in models-catalog.conf list-models.sh install-plugins.sh install-profiles.sh README.md; do
+for f in models-catalog.conf list-models.sh install-plugins.sh install-profiles.sh uninstall-pi-stack.sh README.md; do
   if [ -f "$SCRIPT_DIR/$f" ]; then
     if [ "$SCRIPT_DIR/$f" != "$SETUP_DIR/$f" ]; then
       cp "$SCRIPT_DIR/$f" "$SETUP_DIR/$f"
