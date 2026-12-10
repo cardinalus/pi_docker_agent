@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PI_HOME="$HOME/.pi-docker"
-IMAGE_NAME="pi-python-dev"
-
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# Спільні константи (PI_HOME, IMAGE_NAME, PATH) — у lib/ поряд зі скриптом
+if [ ! -f "$SCRIPT_DIR/lib/common.sh" ]; then
+  echo "❌ Не знайдено $SCRIPT_DIR/lib/common.sh (спільні константи)." >&2
+  echo "   Переконайтесь, що каталог lib/ лежить поряд зі скриптом, і повторіть." >&2
+  exit 1
+fi
+# shellcheck source=lib/common.sh
+. "$SCRIPT_DIR/lib/common.sh"
+
 PLUGIN_SRC="$SCRIPT_DIR/plugins"
 EXT_SRC="$PLUGIN_SRC/extensions"
 PKG_LIST="$PLUGIN_SRC/packages.txt"

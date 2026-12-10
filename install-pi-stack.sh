@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+# Спільні константи (SETUP_DIR, PI_HOME, BUILD_DIR, IMAGE_NAME, PATH) —
+# у lib/common.sh. SCRIPT_DIR — щоб знайти lib/ при запуску з будь-якого cwd.
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ ! -f "$SCRIPT_DIR/lib/common.sh" ]; then
+  echo "❌ Не знайдено $SCRIPT_DIR/lib/common.sh (спільні константи)." >&2
+  echo "   Переконайтесь, що каталог lib/ лежить поряд зі скриптом, і повторіть." >&2
+  exit 1
+fi
+# shellcheck source=lib/common.sh
+. "$SCRIPT_DIR/lib/common.sh"
 
 # ==========================================
 # Аргументи запуску
@@ -45,10 +54,6 @@ SPLASH_PORT=8000
 IDLE_DELAY_SEC=180
 
 # Канонічний перелік моделей та їх flags запуску — у models-catalog.conf
-SETUP_DIR="$HOME/pi-setup"
-PI_HOME="$HOME/.pi-docker"
-BUILD_DIR="$HOME/.pi-docker-build"
-IMAGE_NAME="pi-python-dev"
 # ==========================================
 
 CATALOG_FILE="$SETUP_DIR/models-catalog.conf"
@@ -66,7 +71,6 @@ fi
 
 # 1/8. Копіювання допоміжних файлів у SETUP_DIR
 echo "1/9. Копіювання допоміжних файлів у $SETUP_DIR..."
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 for f in models-catalog.conf list-models.sh install-plugins.sh install-profiles.sh install-agents.sh uninstall-pi-stack.sh README.md; do
   if [ -f "$SCRIPT_DIR/$f" ]; then
     if [ "$SCRIPT_DIR/$f" != "$SETUP_DIR/$f" ]; then
@@ -78,8 +82,22 @@ done
 
 # Каталог плагінів (розширення, профілі, список npm-пакетів)
 if [ -d "$SCRIPT_DIR/plugins" ]; then
-  rm -rf "$SETUP_DIR/plugins"
-  cp -R "$SCRIPT_DIR/plugins" "$SETUP_DIR/plugins"
+  if [ "$SCRIPT_DIR/plugins" != "$SETUP_DIR/plugins" ]; then
+    rm -rf "$SETUP_DIR/plugins"
+    cp -R "$SCRIPT_DIR/plugins" "$SETUP_DIR/plugins"
+  else
+    # Запуск прямо з ~/pi-setup: копіювання на самих себе спочатку видалило
+    # єдину копію plugins/ (rm -rf), а потім cp впав би з неіснуючого джерела
+    echo "   ℹ️  plugins/ уже лежить у $SETUP_DIR — копіювання пропущено."
+  fi
+fi
+
+# Спільні константи: копіюємо до SETUP_DIR, щоб uninstall міг source-ити
+# lib/common.sh і звідти (у т.ч. після перезапуску з tmp-копії).
+# Порівнюємо шляхи: якщо джерело == призначення, cp на себе впав би з помилкою.
+mkdir -p "$SETUP_DIR/lib"
+if [ "$SCRIPT_DIR/lib/common.sh" != "$SETUP_DIR/lib/common.sh" ]; then
+  cp "$SCRIPT_DIR/lib/common.sh" "$SETUP_DIR/lib/common.sh"
 fi
 
 # Завантаження каталогу моделей (нечинковий: якщо файлу немає — дефолтна модель)
@@ -149,7 +167,11 @@ if [ -n "$SELECTED_MODEL" ]; then
   # Явний вибір через --model
   if SELECTED_ENTRY="$(catalog_find "$SELECTED_MODEL" || true)" && [ -n "$SELECTED_ENTRY" ]; then
     :
-  elif printf '%s' "$SELECTED_MODEL" | grep -qE '^[^/[:space:]]+/[^/[:space:]]+:[^/[:space:]]+$'; then
+  # Обмежений charset (захист 1 з 2): ID модели потрапляє у models.conf як
+  # значення під лапками, який pid.sh source-ить як shell-код — тому забороняємо
+  # $ ` ( ) " \ ; та пробіли, інакше це ін'єкція виконання при кожному запуску pid.
+  # Слешів у OWNER/REPO/variant не буває — формати HF/GGUF такі; подвійний слеш відкидається.
+  elif printf '%s' "$SELECTED_MODEL" | grep -qE '^[A-Za-z0-9._@+-]+/[A-Za-z0-9._-]+:[A-Za-z0-9._+-]+$'; then
     # Довільний ID OWNER/REPO:VARIANT поза каталогом
     SELECTED_ENTRY="custom|$SELECTED_MODEL|auto|auto|0||Модель із --model"
   else
@@ -219,9 +241,61 @@ MAX_CONTEXT_TOKENS=$((CTX_FOR_PI_K * 1024))
 
 echo "📦 Модель: $DEFAULT_MODEL | Контекст: ${CTX_FOR_PI_K}K ($MAX_CONTEXT_TOKENS токенів) | Flags: ${MODEL_FLAGS:-—}"
 
+# --- Read-merge settings.json: інсталятор НЕ має перетирати налаштування
+# користувача (packages, keybindings, кастомні моделі) при повторному запуску
+# та при --config-only. Та сама ідея, що й реєстрація npm-пакетів у
+# install-plugins.sh, але node тут на хості: docker-образу на цьому кроці
+# ще може не існувати (збірка — крок 5).
+_PI_MERGE_JS='
+const fs = require("fs");
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const merge = (base, over) => {
+  if (!isObj(over)) return over;
+  const out = Object.assign({}, isObj(base) ? base : {});
+  for (const k of Object.keys(over)) {
+    out[k] = isObj(out[k]) && isObj(over[k]) ? merge(out[k], over[k]) : over[k];
+  }
+  return out;
+};
+const target = process.argv[1];
+// Без цільового шляху краще впасти, ніж тихо перезаписати не туди
+if (typeof target !== "string" || target === "") process.exit(2);
+const incoming = JSON.parse(fs.readFileSync(0, "utf8"));
+let cur = {};
+if (fs.existsSync(target)) cur = JSON.parse(fs.readFileSync(target, "utf8"));
+process.stdout.write(JSON.stringify(merge(cur, incoming), null, 2) + "\n");
+'
+
+merge_json_into() { # $1 = шлях до JSON-файлу; новий об'єкт у stdin (deep-merge зверху)
+  local target="$1" incoming tmp
+  incoming="$(cat)"
+  mkdir -p "$(dirname "$target")"
+  if [ ! -f "$target" ]; then
+    printf '%s\n' "$incoming" > "$target"
+    return 0
+  fi
+  if ! command -v node >/dev/null 2>&1; then
+    # Немає node на хості — не чим мерджити: перезапис з бекапом, щоб не втратити дані
+    cp "$target" "$target.bak"
+    printf '%s\n' "$incoming" > "$target"
+    echo "   ⚠️  node не знайдено — '$target' перезаписано (бекап: $target.bak)." >&2
+    return 0
+  fi
+  tmp="$(mktemp)"
+  # На пошкодженому (malformed) JSON node падає з ненульовим кодом → бекап старому, пишемо новий
+  if printf '%s\n' "$incoming" | node -e "$_PI_MERGE_JS" "$target" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+    mv "$tmp" "$target"
+  else
+    rm -f "$tmp"
+    cp "$target" "$target.bak"
+    printf '%s\n' "$incoming" > "$target"
+    echo "   ⚠️  '$target' — невалідний JSON або помилка мерджу — перезаписано (бекап: $target.bak)." >&2
+  fi
+}
+
 # 3/8. Конфігурація моделі та налаштувань Pi за замовчуванням
 echo "3/9. Налаштування моделі за замовчуванням (localhost:$SPLASH_PORT)..."
-cat << EOF > "$PI_HOME/agent/settings.json"
+cat << EOF | merge_json_into "$PI_HOME/agent/settings.json"
 {
   "defaultProvider": "splash",
   "defaultModel": "$(json_escape "$DEFAULT_MODEL")",
@@ -263,9 +337,14 @@ cat > "$PI_HOME/models.conf" << EOF
 # Згенеровано install-pi-stack.sh $(date '+%Y-%m-%d %H:%M')
 # Не редагуйте вручну: змініть каталог models-catalog.conf та перевстановіть,
 # або скористайтесь switch-model.sh (у майбутньому)
-SPLASH_MODEL="$DEFAULT_MODEL"
-# Назва/flags читаються як shell-код у pid.sh — прибираємо лапки та слеші, щоб не зламати source
-SPLASH_MODEL_NAME="$(printf '%s' "$DEFAULT_MODEL_NAME" | tr -d '"\\')"
+# Захист 2 з 2 (defense-in-depth): models.conf source-иться як shell-код,
+# тому навіть якщо ID прийшов не через --model (напр. з GitHub-списку),
+# прибираємо символи, що розривають лапки або запускають підстановки
+SPLASH_MODEL="$(printf '%s' "$DEFAULT_MODEL" | tr -d '"\\$`')"
+# Назва/flags читаються як shell-код у pid.sh — прибираємо лапки, зворотний слеш,
+# $ та backtick: перші розривають кав'ячки в models.conf, інші два запускають
+# підстановки/команди при source (імені може прийти з GitHub-списку — не довіряємо)
+SPLASH_MODEL_NAME="$(printf '%s' "$DEFAULT_MODEL_NAME" | tr -d '"\\$`')"
 SPLASH_CONTEXT_K="$MODEL_CTX"
 SPLASH_EXTRA_ARGS="$(printf '%s' "$MODEL_FLAGS" | tr -d '"')"
 EOF
@@ -427,9 +506,15 @@ else
   echo "⚠️ Увага: $DOCKER_SOCK не знайдено — контейнер буде запущено без підтримки Docker-in-Docker."
 fi
 
+# Прокидуємо API-ключі пошуку в контейнер: websearch.ts читає BRAVE_API_KEY /
+# WEBSEARCH_API_KEY з оточення контейнера. Bare -e NAME (без =значення) —
+# docker прокидає змінну, ЛИШЕ якщо вона задана в оточенні хоста: без ключів
+# нічого не передається, тож запуск без ключів не ламається.
 docker run -it --rm \
   --net=host \
   --label "pi-agent-session=true" \
+  -e BRAVE_API_KEY \
+  -e WEBSEARCH_API_KEY \
   ${DOCKER_EXTRA_ARGS[@]+"${DOCKER_EXTRA_ARGS[@]}"} \
   -v "$(pwd):$(pwd)" \
   -w "$(pwd)" \

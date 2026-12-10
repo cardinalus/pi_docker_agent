@@ -1,12 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
-
+# SETUP_DIR потрібен ДО source lib/common.sh: захист від перезапуску
+# з tmp-копії порівнює шлях скрипта саме з ним.
 SETUP_DIR="$HOME/pi-setup"
-PI_HOME="$HOME/.pi-docker"
-BUILD_DIR="$HOME/.pi-docker-build"
-IMAGE_NAME="pi-python-dev"
+
+# Спільні константи (PI_HOME, BUILD_DIR, IMAGE_NAME, SESSION_LABEL, PATH).
+# При перезапуску з tmp-копії lib/ поруч із скриптом немає, але батьківський
+# процес уже экспортував константи в оточення — тому source робимо,
+# лише якщо вони ще не успадковані.
+if [ -z "${IMAGE_NAME:-}" ]; then
+  _common_sh=""
+  _script_dir="$(cd "$(dirname "$0")" && pwd 2>/dev/null || true)"
+  if [ -f "${_script_dir:-}/lib/common.sh" ]; then
+    _common_sh="${_script_dir}/lib/common.sh"
+  elif [ -f "$SETUP_DIR/lib/common.sh" ]; then
+    _common_sh="$SETUP_DIR/lib/common.sh"
+  else
+    echo "❌ Не знайдено lib/common.sh (поруч зі скриптом та в $SETUP_DIR/lib/)." >&2
+    echo "   Повторіть запуск install-pi-stack.sh — він копіює lib/ до SETUP_DIR." >&2
+    exit 1
+  fi
+  # shellcheck source=lib/common.sh
+  . "$_common_sh"
+fi
+
 PID_SHELL_RC="$HOME/.zshrc"
 
 # Динамічний підрахунок кастомних агентів для тексту підтвердження —
@@ -72,7 +90,7 @@ echo ""
 echo "1/7. Зупинка активних процесів..."
 
 # Кінець усіх контейнерів Pi Agent
-ACTIVE_CONTAINERS=$(docker ps -q --filter "label=pi-agent-session=true" 2>/dev/null || true)
+ACTIVE_CONTAINERS=$(docker ps -q --filter "label=$SESSION_LABEL" 2>/dev/null || true)
 if [[ -n "$ACTIVE_CONTAINERS" ]]; then
   echo "  ⏹  Зупиняю контейнери Pi Agent..."
   # || echo: контейнер міг зупинитись паралельно — не обриваємо видалення під set -e
@@ -145,14 +163,28 @@ fi
 echo ""
 echo "6/7. Видалення аліасу 'pid' з $PID_SHELL_RC..."
 if [[ -f "$PID_SHELL_RC" ]] && grep -qF 'alias pid="$HOME/pi-setup/pid.sh"' "$PID_SHELL_RC" 2>/dev/null; then
-  # Видаляємо рядки коментаря та аліасу (літеральний пошук -F, без regex-ризиків)
+  # Видаляємо блок, доданий інсталятором: [порожній рядок] + коментар + аліас.
+  # awk замість grep -vF, бо grep не бачить порожній рядок ПЕРЕД коментарем
+  # (інсталятор пише саме таку трійку) — без цього у .zshrc лишається сміттєвий рядок
+  _PI_COMMENT='# Pi Agent у контейнері з автозапуском Splash'
+  _PI_ALIAS='alias pid="$HOME/pi-setup/pid.sh"'
   TMP_RC="$(mktemp)"
-  # || true: grep -v повертає 1, якщо після фільтрації не лишилось жодного рядка
-  # (а .zshrc може містити ТІЛЬКИ аліас Pi) — під set -e це вбиває б скрипт
-  grep -vF \
-    -e '# Pi Agent у контейнері з автозапуском Splash' \
-    -e 'alias pid="$HOME/pi-setup/pid.sh"' \
-    "$PID_SHELL_RC" > "$TMP_RC" || true
+  awk -v comment_line="$_PI_COMMENT" -v alias_line="$_PI_ALIAS" '
+    { line[NR] = $0 }
+    END {
+      i = 1
+      while (i <= NR) {
+        # Трійка інсталятора: порожній рядок + коментар + аліас
+        if (line[i] == "" && line[i+1] == comment_line && line[i+2] == alias_line) { i += 3; continue }
+        # Пара без порожнього рядка (старіші версії інсталятора)
+        if (line[i] == comment_line && line[i+1] == alias_line) { i += 2; continue }
+        # Окремі рядки блоку (якщо колись розійшлись)
+        if (line[i] == comment_line || line[i] == alias_line) { i++; continue }
+        print line[i]
+        i++
+      }
+    }
+  ' "$PID_SHELL_RC" > "$TMP_RC"
   # mktemp створює файл із mode 600 — повертаємо звичайні права для .zshrc
   chmod 644 "$TMP_RC"
   mv "$TMP_RC" "$PID_SHELL_RC"

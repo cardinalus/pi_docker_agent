@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PI_HOME="$HOME/.pi-docker"
-AGENTS_DIR="$PI_HOME/agent/agents"
-
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# Спільні константи (PI_HOME, PATH) — у lib/ поряд зі скриптом
+if [ ! -f "$SCRIPT_DIR/lib/common.sh" ]; then
+  echo "❌ Не знайдено $SCRIPT_DIR/lib/common.sh (спільні константи)." >&2
+  echo "   Переконайтесь, що каталог lib/ лежить поряд зі скриптом, і повторіть." >&2
+  exit 1
+fi
+# shellcheck source=lib/common.sh
+. "$SCRIPT_DIR/lib/common.sh"
+
+AGENTS_DIR="$PI_HOME/agent/agents"
 AGENTS_SRC="$SCRIPT_DIR/plugins/agents"
 
 echo "🤖 Встановлення кастомних агентів у $AGENTS_DIR..."
