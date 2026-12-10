@@ -349,6 +349,106 @@ SPLASH_CONTEXT_K="$MODEL_CTX"
 SPLASH_EXTRA_ARGS="$(printf '%s' "$MODEL_FLAGS" | tr -d '"')"
 EOF
 
+# --- API-ключі: .env → $PI_HOME/secrets.env (chmod 600) ---------------------
+# .env лежить у вихідному каталозі (SCRIPT_DIR) і НАМИСНЕ не копіюється у
+# SETUP_DIR: секретний файл не тиражуємо по диску. Парсинг — рядок-за-рядком,
+# БЕЗ source/eval: .env — це дані, а не код (на відміну від models.conf), тож
+# жоден невалідний чи підозрілий рядок не може виконатись і не ламає запуск.
+parse_env_to_secrets() { # $1 = джерело (.env), $2 = призначення (secrets.env);
+  # у stdout друкує ЛИШЕ імена змінних (значення — ніколи: виводу не буває в логах)
+  local src="$1" dst="$2"
+  local line key val names="" lineno=0 tmp
+  tmp="$(mktemp)"
+  while IFS= read -r line || [ -n "$line" ]; do
+    lineno=$((lineno + 1))
+    line="${line%$'\r'}"   # терпимо CRLF (файл міг відкритись редактором з іншої ОС)
+    # Знімаємо провідні пробіли (bash 3.2-шлях без ${var:1}); порожні рядки і
+    # коментарі — пропускаємо мовчки
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in
+      ''|'#'*) continue ;;
+    esac
+    # Приймаємо лише KEY=VALUE (знімання лапок — окремим кроком нижче)
+    if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+      key="${BASH_REMATCH[1]}"
+      val="${BASH_REMATCH[2]}"
+    else
+      # Рядок НЕ друкуємо: у ньому може бути значення. Тільки номер.
+      echo "⚠️  .env:$lineno — невалідний рядок (очікувався формат KEY=VALUE), пропущено" >&2
+      continue
+    fi
+    # Зняти зовнішні лапки, якщо вони парні (KEY="VALUE" / KEY='VALUE')
+    case "$val" in
+      \"*\") val="${val#\"}"; val="${val%\"}" ;;
+      \'*\')  val="${val#\'}"; val="${val%\'}" ;;
+    esac
+    # Deny-list: ці імена ламають роботу контейнера/хоста, якщо переписати їх
+    # через -e (LD_*/DYLD_ — ще й підміну бібліотек; BASH_ENV/ENV — виконання
+    # коду кожним non-interactive bash; readonly-імена — вб'ють source у pid.sh
+    # під set -e)
+    case "$key" in
+      PATH|HOME|USER|LOGNAME|SHELL|PWD|OLDPWD|IFS|SHLVL|TERM|HOSTNAME|PAGER|EDITOR|VISUAL|_|BASH_ENV|ENV|UID|EUID|PPID|SHELLOPTS|BASHOPTS|RANDOM|SECONDS|LINENO)
+        echo "⚠️  .env:$lineno — $key у deny-list (системна змінна), пропущено" >&2
+        continue ;;
+      LD_*|DYLD_*)
+        echo "⚠️  .env:$lineno — $key у deny-list (префікс LD_/DYLD_), пропущено" >&2
+        continue ;;
+    esac
+    if [ -z "$val" ]; then
+      echo "⚠️  .env:$lineno — $key має порожнє значення, пропущено (заповніть у .env)" >&2
+      continue
+    fi
+    # Allow-list charset: API-ключі — base64/hex/URL-подібні. З таким набором
+    # значення не може розірвати одинарні лапки запису нижче і не містить
+    # $ ` \\ ; — тому жодна підстановка/команда не виконається, а escaping
+    # не потрібен (тому нижче пишемо просто export KEY='значення')
+    case "$val" in
+      *[!A-Za-z0-9._:/+=@%,-]*)
+        # Показуємо ТІЛЬКИ ім'я змінної — значення потенційно секретне
+        echo "⚠️  .env:$lineno — $key: значення з забороненими символами, пропущено" >&2
+        continue ;;
+    esac
+    printf "export %s='%s'\n" "$key" "$val" >> "$tmp"
+    names="${names:+$names, }$key"
+  done < "$src"
+  if [ ! -s "$tmp" ]; then
+    rm -f "$tmp"
+    return 1   # жодної валідної змінної — секрети не перезаписуємо
+  fi
+  mkdir -p "$(dirname "$dst")"
+  # chmod ДО mv: файл у кінцевому шляху ніколи не існує з відкритими правами
+  chmod 600 "$tmp"
+  mv "$tmp" "$dst"
+  printf '%s' "$names"
+}
+
+SECRETS_SRC="$SCRIPT_DIR/.env"
+SECRETS_DST="$PI_HOME/secrets.env"
+# .env — єдине джерело істини: secrets.env перегенеровується ЦІЛКОМ при
+# кожному інсталяторі. Видалили ключ з .env → він зникне з secrets.env при
+# наступній перевстановці (це навмисно: інакше старі секрести лишались би
+# нескінченно після відкликання ключа)
+# PI_HOME може ще не існувати (перший запуск) — функції потрібен каталог призначення
+mkdir -p "$PI_HOME"
+echo "🔑 API-ключі (.env → $SECRETS_DST)..."
+if [ -f "$SECRETS_SRC" ]; then
+  # Присвоєння з if: ненульовий код parse_env_to_secrets не вбиває set -e
+  if SECRET_NAMES="$(parse_env_to_secrets "$SECRETS_SRC" "$SECRETS_DST")"; then
+    echo "✅ З .env підхоплено: $SECRET_NAMES"
+  else
+    echo "⚠️  .env є, але в ньому немає жодної валідної змінної — секрети не змінено"
+    if [ -f "$SECRETS_DST" ]; then
+      echo "   （залишено існуючий secrets.env）"
+    fi
+  fi
+else
+  # Ідемпотентність: .env видалили — уже налаштовані секрети лишаються чинними
+  echo "ℹ️  .env не знайдено — секрети не оновлено"
+  if [ -f "$SECRETS_DST" ]; then
+    echo "   （залишено існуючий secrets.env）"
+  fi
+fi
+
 echo "4/9. Створення скрипту запуску $SETUP_DIR/pid.sh..."
 cat << 'EOF' > "$SETUP_DIR/pid.sh"
 #!/usr/bin/env bash
@@ -365,6 +465,23 @@ if [ ! -f "$MODELS_CONF" ]; then
 fi
 # . "$MODELS_CONF" визначає: SPLASH_MODEL, SPLASH_MODEL_NAME, SPLASH_CONTEXT_K, SPLASH_EXTRA_ARGS
 . "$MODELS_CONF"
+
+# API-ключі та інші секрети: окремий файл 600. Ключі прокидаються в оточення
+# КОНТЕЙНЕРА (їх читає websearch.ts), а доступ агентів до самого secrets.env
+# блокує safety-gate (regex на *.env). Імена змінних читаються з файлу — нові
+# ключі з .env прокинуться автоматично, без редагування pid.sh.
+SECRETS_ENV="$PI_HOME/secrets.env"
+DOCKER_ENV_ARGS=()
+if [ -f "$SECRETS_ENV" ]; then
+  # source: кладе змінні в оточення pid.sh (bare -e NAME прокидає ЛИШЕ задані);
+  # sed витягує імена тих самих export-рядків у масив аргументів docker.
+  # sed -n s/// портативний між BSD (macOS) і GNU.
+  . "$SECRETS_ENV"
+  while IFS= read -r _name; do
+    DOCKER_ENV_ARGS+=(-e "$_name")
+  done < <(sed -n "s/^export \([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p" "$SECRETS_ENV")
+fi
+
 SPLASH_PORT=__SPLASH_PORT__
 SPLASH_LOG="/tmp/splash-server.log"
 SHUTDOWN_PID_FILE="/tmp/splash-shutdown.pid"
@@ -506,15 +623,15 @@ else
   echo "⚠️ Увага: $DOCKER_SOCK не знайдено — контейнер буде запущено без підтримки Docker-in-Docker."
 fi
 
-# Прокидуємо API-ключі пошуку в контейнер: websearch.ts читає BRAVE_API_KEY /
-# WEBSEARCH_API_KEY з оточення контейнера. Bare -e NAME (без =значення) —
-# docker прокидає змінну, ЛИШЕ якщо вона задана в оточенні хоста: без ключів
-# нічого не передається, тож запуск без ключів не ламається.
+# Прокидуємо API-ключі в контейнер: websearch.ts читає BRAVE_API_KEY /
+# WEBSEARCH_API_KEY з оточення контейнера; повний перелік — динамічний
+# (DOCKER_ENV_ARGS з secrets.env, див. на початку скрипта). Bare -e NAME:
+# docker прокидає змінну ЛИШЕ якщо вона задана; немає secrets.env — масив
+# порожній, і запуск без ключів не ламається.
 docker run -it --rm \
   --net=host \
   --label "pi-agent-session=true" \
-  -e BRAVE_API_KEY \
-  -e WEBSEARCH_API_KEY \
+  ${DOCKER_ENV_ARGS[@]+"${DOCKER_ENV_ARGS[@]}"} \
   ${DOCKER_EXTRA_ARGS[@]+"${DOCKER_EXTRA_ARGS[@]}"} \
   -v "$(pwd):$(pwd)" \
   -w "$(pwd)" \

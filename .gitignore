@@ -1,0 +1,6 @@
+# Секрети: ніколи не комітити (safety-gate блокує і доступ агентів до *.env)
+.env
+# IDE
+.idea/
+# macOS
+.DS_Store
