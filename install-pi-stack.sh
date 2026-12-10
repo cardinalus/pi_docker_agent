@@ -65,9 +65,9 @@ if ! command -v splash >/dev/null 2>&1; then
 fi
 
 # 1/8. Копіювання допоміжних файлів у SETUP_DIR
-echo "1/8. Копіювання допоміжних файлів у $SETUP_DIR..."
+echo "1/9. Копіювання допоміжних файлів у $SETUP_DIR..."
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-for f in models-catalog.conf list-models.sh install-plugins.sh install-profiles.sh uninstall-pi-stack.sh README.md; do
+for f in models-catalog.conf list-models.sh install-plugins.sh install-profiles.sh install-agents.sh uninstall-pi-stack.sh README.md; do
   if [ -f "$SCRIPT_DIR/$f" ]; then
     if [ "$SCRIPT_DIR/$f" != "$SETUP_DIR/$f" ]; then
       cp "$SCRIPT_DIR/$f" "$SETUP_DIR/$f"
@@ -103,7 +103,7 @@ catalog_find() { # $1 = ім'я або id; друкує запис або пов
 }
 
 # 2/8. Вибір моделі
-echo "2/8. Вибір моделі..."
+echo "2/9. Вибір моделі..."
 
 MENU_IDS=()
 MENU_LABELS=()
@@ -220,7 +220,7 @@ MAX_CONTEXT_TOKENS=$((CTX_FOR_PI_K * 1024))
 echo "📦 Модель: $DEFAULT_MODEL | Контекст: ${CTX_FOR_PI_K}K ($MAX_CONTEXT_TOKENS токенів) | Flags: ${MODEL_FLAGS:-—}"
 
 # 3/8. Конфігурація моделі та налаштувань Pi за замовчуванням
-echo "3/8. Налаштування моделі за замовчуванням (localhost:$SPLASH_PORT)..."
+echo "3/9. Налаштування моделі за замовчуванням (localhost:$SPLASH_PORT)..."
 cat << EOF > "$PI_HOME/agent/settings.json"
 {
   "defaultProvider": "splash",
@@ -270,7 +270,7 @@ SPLASH_CONTEXT_K="$MODEL_CTX"
 SPLASH_EXTRA_ARGS="$(printf '%s' "$MODEL_FLAGS" | tr -d '"')"
 EOF
 
-echo "4/8. Створення скрипту запуску $SETUP_DIR/pid.sh..."
+echo "4/9. Створення скрипту запуску $SETUP_DIR/pid.sh..."
 cat << 'EOF' > "$SETUP_DIR/pid.sh"
 #!/usr/bin/env bash
 set -euo pipefail
@@ -454,7 +454,7 @@ if [ "$CONFIG_ONLY" -eq 1 ]; then
 fi
 
 # 5/8. Збірка Docker-образу
-echo "5/8. Збірка Docker-образу ($IMAGE_NAME)..."
+echo "5/9. Збірка Docker-образу ($IMAGE_NAME)..."
 if ! docker info >/dev/null 2>&1; then
   echo "⏳ Запускаю OrbStack для збірки образу..."
   open -a OrbStack
@@ -496,23 +496,31 @@ EOF
 docker build -t "$IMAGE_NAME" "$BUILD_DIR"
 
 # 6/8. Виклик модуля встановлення плагінів
-echo "6/8. Запуск встановлення плагінів..."
+echo "6/9. Запуск встановлення плагінів..."
 if [ -x "$SETUP_DIR/install-plugins.sh" ]; then
   "$SETUP_DIR/install-plugins.sh"
 else
   echo "⚠️ Скрипт $SETUP_DIR/install-plugins.sh не знайдено або не має прав +x, пропускаю."
 fi
 
-# 7/8. Виклик модуля встановлення профілів субагентів
-echo "7/8. Запуск встановлення профілів субагентів..."
+# 7/9. Виклик модуля встановлення профілів субагентів (skills)
+echo "7/9. Запуск встановлення профілів субагентів..."
 if [ -x "$SETUP_DIR/install-profiles.sh" ]; then
   "$SETUP_DIR/install-profiles.sh"
 else
   echo "⚠️ Скрипт $SETUP_DIR/install-profiles.sh не знайдено або не має прав +x, пропускаю."
 fi
 
-# 8/8. Перевірка аліасу в ~/.zshrc
-echo "8/8. Перевірка аліасу в ~/.zshrc..."
+# 8/9. Виклик модуля встановлення кастомних агентів (agents)
+echo "8/9. Запуск встановлення кастомних агентів..."
+if [ -x "$SETUP_DIR/install-agents.sh" ]; then
+  "$SETUP_DIR/install-agents.sh"
+else
+  echo "⚠️ Скрипт $SETUP_DIR/install-agents.sh не знайдено або не має прав +x, пропускаю."
+fi
+
+# 9/9. Перевірка аліасу в ~/.zshrc
+echo "9/9. Перевірка аліасу в ~/.zshrc..."
 ALIAS_LINE='alias pid="$HOME/pi-setup/pid.sh"'
 if ! grep -Fq "$ALIAS_LINE" "$HOME/.zshrc" 2>/dev/null; then
   echo "" >> "$HOME/.zshrc"
