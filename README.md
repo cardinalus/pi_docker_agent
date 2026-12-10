@@ -18,15 +18,21 @@
 ~/pi-setup/
 ├── install-pi-stack.sh    # Головний інсталятор: змінні налаштувань, конфіги, Docker-образ, аліас
 ├── install-plugins.sh     # Модуль плагінів: копіює plugins/extensions + реєструє plugins/packages.txt
-├── install-profiles.sh    # Модуль профілів субагентів: копіює plugins/skills
+├── install-profiles.sh    # Модуль профілів субагентів (skills): копіює plugins/skills
+├── install-agents.sh      # Модуль кастомних агентів (agents): копіює plugins/agents → ~/.pi-docker/agent/agents/
 ├── plugins/               # Джерело плагінів (редагуйте тут, не у скриптах!)
 │   ├── extensions/        # Локальні розширення Pi (.ts)
 │   │   ├── safety-gate.ts
-│   │   └── speed-meter.ts
-│   ├── skills/            # Профілі субагентів (кожен — каталог із SKILL.md)
+│   │   ├── speed-meter.ts
+│   │   ├── webfetch.ts    # Інструмент webfetch (аналог Claude Code WebFetch)
+│   │   └── websearch.ts   # Інструмент websearch (Brave API + фолбек DuckDuckGo)
+│   ├── skills/            # Профілі субагентів — skills (кожен — каталог із SKILL.md)
 │   │   ├── reviewer/SKILL.md
 │   │   ├── tester/SKILL.md
 │   │   └── architect/SKILL.md
+│   ├── agents/            # Кастомні агенти — типи субагентів для виклику через Agent
+│   │   └── *.md           # ~162 агенти (python-pro, code-reviewer, security-auditor,
+│   │                      #   devops-engineer тощо); frontmatter: name + description
 │   └── packages.txt       # npm-пакети Pi для реєстрації (по одному на рядок)
 ├── uninstall-pi-stack.sh  # Повне видалення середовища (Docker-образ, конфіги, бекапи, аліас)
 ├── list-models.sh         # Список моделей, які підтримує Splash (з GitHub, з кешем)
@@ -76,9 +82,10 @@
 
 1. Відредагуйте файл у **`~/pi-setup/plugins/`** (або покладіть новий):
    * розширення — `plugins/extensions/ваш-плагін.ts`;
-   * профіль субагента — `plugins/skills/ім'я/SKILL.md`;
+   * профіль субагента (skill) — `plugins/skills/ім'я/SKILL.md`;
+   * кастомний агент — `plugins/agents/ім'я.md` (frontmatter: `name`, `description`);
    * npm-пакет — новий рядок у `plugins/packages.txt` (формат як аргумент `pi install`, наприклад `npm:@foo/bar`).
-2. Запустіть `~/pi-setup/install-plugins.sh` (та/або `install-profiles.sh`).
+2. Запустіть `~/pi-setup/install-plugins.sh` (та/або `install-profiles.sh` / `install-agents.sh`).
 
 Поведінка інсталяції:
 * Якщо цільовий файл уже існує **і відрізняється** — ваша копія зберігається як `*.bak` (бекапи видаляються разом із `~/.pi-docker` при деінсталяції).
@@ -167,9 +174,13 @@
   ```bash
   ~/pi-setup/install-plugins.sh
   ```
-* **Оновити профілі субагентів:**
+* **Оновити профілі субагентів (skills):**
   ```bash
   ~/pi-setup/install-profiles.sh
+  ```
+* **Оновити кастомних агентів:**
+  ```bash
+  ~/pi-setup/install-agents.sh
   ```
 * **Список підтримуваних моделей Splash** (тягнеться з GitHub, кеш 24 год):
   ```bash
@@ -224,3 +235,23 @@ chmod +x ~/pi-setup/uninstall-pi-stack.sh
 * **Жорстка заборона (без запиту):** читання/зміна будь-яких `.env`-файлів (`.env`, `.env.*`, `*.env`; окрім `.env.example`/`.sample`/`.template`), `.ssh`, `.aws`, `*.pem`, `*.key`, `secrets.*`, `prod.*` — і через read/write/edit, і через bash (читання через `cat`/`rg`/`xxd`/`strings` тощо та запис на `.env`); а також дамп змінних середовища (`printenv`/`env` як команда). Зміни в БД через MCP у неінтерактивному режимі блокуються.
 * **Підтвердження (`Yes / No`):** `git push`, `git reset --hard`, клієнти БД (`psql`, `mysql`, `sqlite3`), деструктивні SQL-запити (`DROP`, `TRUNCATE`, `DELETE`, `ALTER`), міграції `alembic`, `rm -rf` та видалення Docker-ресурсів.
 * **Індикатор швидкості (`speed-meter.ts`):** виводить актуальну швидкість генерації (`⚡ tok/s`) та час відгуку (`TTFT`) у статус-барі Pi.
+
+## Інструмент веб-доступу (`webfetch.ts`)
+
+Реєструє інструмент `webfetch` — завантаження вмісту URL як тексту (HTML → текст з витягнутим `<title>`).
+
+* Zero-dependency: вбудований `fetch` (Node 18+), таймаут 30с, ліміт тіла 5 МБ, обрізка виводу (дефолт 50k символів, параметр `max_length`)
+* Бінарні відповіді (зображення, архіви) повертає як опис, не вміст
+* Валідація схеми: лише `http`/`https`
+* Закриває розрив сумісності: ~37 кастомних агентів у `plugins/agents/` заявляють інструмент `WebFetch`, якого в Pi немає вбудовано
+
+## Інструмент пошуку (`websearch.ts`)
+
+Реєструє інструмент `websearch` — пошук у вебі, повертає список (заголовок, URL, уривок). Два провайдери:
+
+1. **Brave Search API** — рекомендовано: безкоштовний ключ (2000 запитів/міс) на https://brave.com/search/api/. Додайте `BRAVE_API_KEY` (або `WEBSEARCH_API_KEY`) у оточення контейнера — інструмент використає його автоматично
+2. **DuckDuckGo Lite** — фолбек без ключа: парсинг HTML видачі, реклама відфільтровується. ⚠️ Може повертати challenge (HTTP 202) замість результатів — DDG не любить частих запитів; для надійного пошуку краще ключ Brave
+
+Якщо Brave є, але тимчасово недоступний (напр. 429) — автоматичний фолбек на DuckDuckGo з позначкою у відповіді.
+
+Обмеження: таймаут 30с, ліміт відповіді 2 МБ, `max_results` 1–20 (дефолт 10). Закриває розрив сумісності для ~36 агентів, які заявляють `WebSearch`.
