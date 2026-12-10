@@ -9,6 +9,22 @@ BUILD_DIR="$HOME/.pi-docker-build"
 IMAGE_NAME="pi-python-dev"
 PID_SHELL_RC="$HOME/.zshrc"
 
+# Динамічний підрахунок кастомних агентів для тексту підтвердження —
+# щоб число не застаріло при додаванні/видаленні агентів
+agents_desc="профілі"
+if [[ -d "$PI_HOME/agent/agents" ]]; then
+  n_agents=$(find "$PI_HOME/agent/agents" -maxdepth 1 -name '*.md' 2>/dev/null | wc -l | tr -d ' ')
+  if [[ "$n_agents" -gt 0 ]]; then
+    # Українська плюралізація: 1 агент / 2-4 агенти / 5+ агентів (11-14 — виключення)
+    m100=$((n_agents % 100)); m10=$((n_agents % 10))
+    if (( m100 >= 11 && m100 <= 14 )); then word="агентів"
+    elif (( m10 == 1 )); then word="агент"
+    elif (( m10 >= 2 && m10 <= 4 )); then word="агенти"
+    else word="агентів"; fi
+    agents_desc="профілі та $n_agents кастомних $word"
+  fi
+fi
+
 # Захист від самовидалення: якщо скрипт запущено зсередини $SETUP_DIR,
 # крок 5 видалить сам файл, з якого bash читає команди далі — полетить виконання.
 # Тому перезапускаємо копію себе у тимчасовому файлі поза SETUP_DIR.
@@ -36,7 +52,7 @@ echo ""
 # ----- Підтвердження -----
 echo "Буде видалено:"
 echo "  📁 $SETUP_DIR/          (скрипти, конфігурація запуску, каталог моделей)"
-echo "  📁 $PI_HOME/            (налаштування, плагіни, профілі та 162 кастомні агенти, бекапи .bak)"
+echo "  📁 $PI_HOME/            (налаштування, плагіни, $agents_desc, бекапи .bak)"
 echo "  📁 $BUILD_DIR/          (тимчасові файли збірки Docker-образу)"
 echo "  🐳 Docker-образ '$IMAGE_NAME'"
 echo "  🔌 Аліас 'pid' у $PID_SHELL_RC"
