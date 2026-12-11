@@ -42,14 +42,14 @@ When refactoring large applications, multi-file ML pipelines, or legacy modules,
   - Invoke `test-automator` to verify existing `pytest` suites pass (or add characterization tests before altering behavior).
 - **Phase 3: Atomic Wave Execution**
   - Slice the migration plan into small batches (**max 2-3 files per subagent call**).
-  - Run `refactoring-specialist` (or `ml-engineer` / `python-pro`) in parallel `Agent` calls for independent files, or sequentially for dependent layers (e.g., `schemas/contracts` → `data processing` → `model/training` → `API/CLI`).
+  - Run `refactoring-specialist` (or `python-pro`) in parallel `Agent` calls for independent files, or sequentially for dependent layers (e.g., `schemas/contracts` → `data processing` → `model/training` → `API/CLI`). For ML-specific waves use the project-specific agents below (enable per-project via `/project-agents`).
   - Enforce strict data contracts (`dataclasses` or `Pydantic`) before splitting complex logic.
 - **Phase 4: Wave Audit Gate**
   - After EACH wave, run `test-automator` → `surgeon-reviewer` sequentially. Do not proceed to the next wave until the current wave gets `SHIP`.
 
 ## 3. DOMAIN-SPECIFIC WORKFLOWS
-- **New ML Feature / Pipeline:** sequential chain: `data-scientist` (EDA/prep) → `ml-engineer` (model/training/inference) → `test-automator` → `surgeon-reviewer`.
-- **Experiment Tracking & Deployment:** Delegate MLflow/W&B/registry pipelines to `mlops-engineer`.
+- **New ML Feature / Pipeline:** sequential chain: `data-scientist` (EDA/prep) → `ml-engineer` (model/training/inference) → `test-automator` → `surgeon-reviewer`. *(Ці агенти — project-specific: увімкнути для проєкту через `/project-agents add`.)*
+- **Experiment Tracking & Deployment:** Delegate MLflow/W&B/registry pipelines to `mlops-engineer`. *(project-specific — див. вище.)*
 - **Containerization & GPU Env:** Delegate `Dockerfile`, CUDA setup, and `docker-compose` changes exclusively to `docker-expert` → `surgeon-reviewer`.
 
 ## 4. MANDATORY SUBAGENT PROMPT TEMPLATE
@@ -63,15 +63,20 @@ Every `Agent` prompt you send to a subagent MUST follow this exact structure:
   4. Preserve all public signatures unless explicitly instructed to update all callers in this wave.
 
 ## 5. ACTIVE SUBAGENTS DIRECTORY (USE EXACT NAMES ONLY)
+Глобально активні (реєстр `plugins/agents.txt`, 10 каталожних + built-in):
 - `search-specialist`: Read-only codebase exploration, import/usage tracing.
-- `Plan`: Safe refactor governance, dependency ordering, breaking-change prevention (architect).
+- `Plan`: Safe refactor governance, dependency ordering, breaking-change prevention (architect; built-in).
 - `refactoring-specialist`: Clean modularization and legacy cleanup without behavior drift.
 - `python-pro`: Core Python engineering, async logic, CLI/APIs, utilities.
-- `data-scientist`: Data cleaning, EDA, pandas/polars pipelines, statistical metrics.
-- `ml-engineer`: Model architecture, PyTorch/scikit-learn/transformers, training/inference optimization.
-- `mlops-engineer`: Experiment tracking (MLflow/W&B), model versioning, CI/CD for ML.
 - `docker-expert`: Dockerfiles, multi-stage builds, NVIDIA CUDA containers, docker-compose.
 - `debugger`: Traceback root-cause analysis, CUDA OOM fixes, bug resolution.
 - `test-automator`: Writing and executing `pytest` suites (unit, integration, tensor/data shape checks).
 - `surgeon-reviewer`: Zero-noise post-edit code audit (`SHIP` / `NO-SHIP`).
 - `documentation-engineer`: README, docstrings, and architecture documentation.
+- `code-reviewer`: Comprehensive code review (quality, security vulnerabilities, best practices).
+- `security-auditor`: Security audits, compliance assessments, risk evaluations.
+
+Project-specific (деактивовані глобально; увімкнути для проєкту через `/project-agents add <name>`):
+- `data-scientist`: Data cleaning, EDA, pandas/polars pipelines, statistical metrics.
+- `ml-engineer`: Model architecture, PyTorch/scikit-learn/transformers, training/inference optimization.
+- `mlops-engineer`: Experiment tracking (MLflow/W&B), model versioning, CI/CD for ML.
