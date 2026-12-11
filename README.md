@@ -151,8 +151,8 @@
    ```
 3. При наступному виклику **`pid`** Splash автоматично підніметься з новою моделлю та її flags.
 
-### Інші параметри (порт, таймаут простою, дефолт контексту для нових моделей)
-винесені на початок файлу **`~/pi-setup/install-pi-stack.sh`** (`SPLASH_PORT`, `IDLE_DELAY_SEC`, `MAX_CONTEXT_K`) — після зміни запустіть інсталятор повторно.
+### Інші параметри (порт, таймаут простою, дефолт контексту, пороги компактації)
+винесені на початок файлу **`~/pi-setup/install-pi-stack.sh`** (`SPLASH_PORT`, `IDLE_DELAY_SEC`, `MAX_CONTEXT_K`, `COMPACTION_RESERVE_PCT`, `COMPACTION_KEEP_RECENT_PCT`, `MAX_OUTPUT_TOKENS`) — після зміни запустіть інсталятор повторно.
 
 ---
 

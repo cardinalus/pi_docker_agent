@@ -50,6 +50,15 @@ DEFAULT_MODEL="unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
 DEFAULT_MODEL_NAME="Qwen4 35B-A3B (Splash M5 Pro)"
 # Контекст для Pi (models.json), якщо для моделі не вказано інший у каталозі:
 MAX_CONTEXT_K=128
+# Пороги компактації — у % від вікна обраної моделі (обчислення біля
+# MAX_CONTEXT_TOKENS нижче). Абсолютні значення не підходять: для моделі
+# з контекстом, меншим за резерв, компактація спрацьовує безперервно.
+# 35%/23% ≈ старі фіксовані 45000/30000 для дефолтних 128K.
+COMPACTION_RESERVE_PCT=35
+COMPACTION_KEEP_RECENT_PCT=23
+# Ліміт генерації на відповідь (maxTokens у models.json); далі кліпиться
+# від (вікно − reserve), щоб генерація вміщалась навіть на межі компактації
+MAX_OUTPUT_TOKENS=16384
 SPLASH_PORT=8000
 IDLE_DELAY_SEC=180
 
@@ -237,7 +246,18 @@ fi
 # Контекстне вікно для models.json (Pi вимагає число; "auto" → дефолт MAX_CONTEXT_K)
 CTX_FOR_PI_K="$MAX_CONTEXT_K"
 [ "$MODEL_CTX" != "auto" ] && CTX_FOR_PI_K="$MODEL_CTX"
+# Захист від контексту "0" у каталозі (санітизер вище пропускає "0" — це цифри):
+# інакше вікно 0, резерви 0 і models.json з нульовим контекстом
+[ "$CTX_FOR_PI_K" -lt 1 ] && CTX_FOR_PI_K="$MAX_CONTEXT_K"
 MAX_CONTEXT_TOKENS=$((CTX_FOR_PI_K * 1024))
+# Пороги компактації — від відсотка вікна обраної моделі (COMPACTION_*_PCT)
+RESERVE_TOKENS=$((MAX_CONTEXT_TOKENS * COMPACTION_RESERVE_PCT / 100))
+KEEP_RECENT_TOKENS=$((MAX_CONTEXT_TOKENS * COMPACTION_KEEP_RECENT_PCT / 100))
+# maxTokens: дефолт MAX_OUTPUT_TOKENS, але не більше (вікно − резерв компактації);
+# підлога 1024 — для хибно малих вікон із каталогу
+MAX_OUTPUT_FOR_PI=$((MAX_CONTEXT_TOKENS - RESERVE_TOKENS))
+[ "$MAX_OUTPUT_FOR_PI" -gt "$MAX_OUTPUT_TOKENS" ] && MAX_OUTPUT_FOR_PI="$MAX_OUTPUT_TOKENS"
+[ "$MAX_OUTPUT_FOR_PI" -lt 1024 ] && MAX_OUTPUT_FOR_PI=1024
 
 echo "📦 Модель: $DEFAULT_MODEL | Контекст: ${CTX_FOR_PI_K}K ($MAX_CONTEXT_TOKENS токенів) | Flags: ${MODEL_FLAGS:-—}"
 
@@ -301,8 +321,8 @@ cat << EOF | merge_json_into "$PI_HOME/agent/settings.json"
   "defaultModel": "$(json_escape "$DEFAULT_MODEL")",
   "compaction": {
     "enabled": true,
-    "reserveTokens": 45000,
-    "keepRecentTokens": 30000
+    "reserveTokens": $RESERVE_TOKENS,
+    "keepRecentTokens": $KEEP_RECENT_TOKENS
   }
 }
 EOF
@@ -323,7 +343,7 @@ cat << EOF > "$PI_HOME/agent/models.json"
           "id": "$(json_escape "$DEFAULT_MODEL")",
           "name": "$(json_escape "$DEFAULT_MODEL_NAME")",
           "contextWindow": $MAX_CONTEXT_TOKENS,
-          "maxTokens": 16384
+          "maxTokens": $MAX_OUTPUT_FOR_PI
         }
       ]
     }
