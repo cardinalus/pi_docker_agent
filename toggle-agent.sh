@@ -13,6 +13,9 @@ fi
 
 AGENTS_DIR="$PI_HOME/agent/agents"
 AGENTS_SRC="$SCRIPT_DIR/plugins/agents"
+# Реєстр агентів, активних за замовчуванням (install-agents.sh читає його при
+# встановленні). toggle enable/disable тримає його в синхроні з дисковим станом.
+AGENT_REGISTRY="$SCRIPT_DIR/plugins/agents.txt"
 
 usage() {
   cat <<EOF
@@ -22,6 +25,8 @@ usage() {
   $(basename "$0") enable --all      увімкнути всіх каталожних агентів
   $(basename "$0") disable <name>    деактивувати (перейменувати .md → .md.disabled)
   $(basename "$0") disable --all     деактивувати всіх активних каталожних агентів
+
+ℹ️  enable/disable автоматично синхронізують реєстр plugins/agents.txt.
 
 Каталог агентів: $AGENTS_SRC
 Встановлені агенти: $AGENTS_DIR
@@ -39,6 +44,34 @@ mkdir -p "$AGENTS_DIR"
 
 # Агент є в каталозі репо?
 is_catalog() { [ -f "$AGENTS_SRC/$1.md" ]; }
+
+# Garantувати, що ім'я є в реєстрі (точковий збіг рядка, без дублікатів).
+registry_add() {
+  local name="$1"
+  if [ ! -f "$AGENT_REGISTRY" ]; then
+    printf '%s\n' "# Реєстр кастомних агентів, активних за замовчуванням (по одному імені на рядок)." > "$AGENT_REGISTRY"
+  fi
+  if grep -qx "$name" "$AGENT_REGISTRY"; then
+    return 0
+  fi
+  # Файл може не завершуватись newline — інакше приписка склеїться з останнім рядком.
+  if [ -s "$AGENT_REGISTRY" ] && [ "$(tail -c 1 "$AGENT_REGISTRY" | wc -l)" -eq 0 ]; then
+    printf '\n' >> "$AGENT_REGISTRY"
+  fi
+  printf '%s\n' "$name" >> "$AGENT_REGISTRY"
+  echo "   📜 Записано в реєстр: $name"
+}
+
+# Прибрати ім'я з реєстру (no-op, якщо його там немає).
+registry_remove() {
+  local name="$1" tmp
+  [ -f "$AGENT_REGISTRY" ] || return 0
+  grep -qx "$name" "$AGENT_REGISTRY" || return 0
+  tmp="$(mktemp)"
+  grep -vx "$name" "$AGENT_REGISTRY" > "$tmp" || true
+  mv "$tmp" "$AGENT_REGISTRY"
+  echo "   📜 Прибрано з реєстру: $name"
+}
 
 cmd_list() {
   echo "📋 Стан кастомних агентів"
@@ -109,7 +142,8 @@ cmd_enable() {
   local dst="$AGENTS_DIR/$name.md"
   local dis="$AGENTS_DIR/$name.md.disabled"
   if [ -f "$dst" ]; then
-    echo "⚠️  Агент '$name' уже активний ($dst існує) — нічого не змінено." >&2
+    echo "⚠️  Агент '$name' уже активний ($dst існує)." >&2
+    registry_add "$name"
     exit 1
   fi
   # Спершу копіюємо з каталогу; .disabled видаляємо лише після успішного cp.
@@ -123,6 +157,7 @@ cmd_enable() {
     rm -f "$dis"
     echo "   ⛔→🗑  Деактивацію прибрано: $name.md.disabled"
   fi
+  registry_add "$name"
   echo "✅ Увімкнено: $name"
 }
 
@@ -152,6 +187,11 @@ cmd_enable_all() {
     echo "✅ Увімкнено: $name"
     enabled=$((enabled + 1))
   done
+  # Синхронізація реєстру: увімкнено весь каталог — у реєстрі лишаються всі імена.
+  local cf
+  for cf in "$AGENTS_SRC"/*.md; do
+    registry_add "$(basename "$cf" .md)"
+  done
   shopt -u nullglob
   echo "✅ Увімкнено каталожних агентів: $enabled (пропущено вже активних: $skipped)"
 }
@@ -166,8 +206,10 @@ cmd_disable() {
   local dis="$AGENTS_DIR/$name.md.disabled"
   if [ -f "$dst" ]; then
     mv "$dst" "$dis"
+    registry_remove "$name"
     echo "⛔ Деактивовано: $name → $name.md.disabled"
   elif [ -f "$dis" ]; then
+    registry_remove "$name"
     echo "ℹ️  Агент '$name' уже деактивований — нічого не змінено."
   else
     echo "ℹ️  Агент '$name' не встановлено в $AGENTS_DIR — нічого не змінено."
@@ -184,6 +226,11 @@ cmd_disable_all() {
     mv "$f" "$f.disabled"
     echo "   ⛔ Деактивовано: $name → $name.md.disabled"
     disabled=$((disabled + 1))
+  done
+  # Синхронізація реєстру: жоден каталожний агент лишається активним за замовчуванням.
+  local cf
+  for cf in "$AGENTS_SRC"/*.md; do
+    registry_remove "$(basename "$cf" .md)"
   done
   shopt -u nullglob
   echo "⛔ Деактивовано каталожних агентів: $disabled"

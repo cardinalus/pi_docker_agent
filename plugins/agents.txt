@@ -3,6 +3,7 @@
 # Імена — без розширення .md; мають відповідати файлам у plugins/agents/.
 # Решта агентів каталогу встановлюються деактивованими (*.md.disabled) —
 # вмикати окремо: ./toggle-agent.sh enable <name> (або --all).
+# Реєстр синхронізується автоматично через toggle-agent.sh enable/disable.
 search-specialist
 refactoring-specialist
 python-pro
@@ -13,3 +14,4 @@ surgeon-reviewer
 documentation-engineer
 code-reviewer
 security-auditor
+prompt-engineer
