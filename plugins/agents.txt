@@ -1,0 +1,18 @@
+# Реєстр активних за замовчуванням кастомних агентів (по одному імені на рядок).
+# Формат як packages.txt: рядки з '#' та порожні рядки ігноруються.
+# Імена — без розширення .md; мають відповідати файлам у plugins/agents/.
+# Решта агентів каталогу встановлюються деактивованими (*.md.disabled) —
+# вмикати окремо: ./toggle-agent.sh enable <name> (або --all).
+search-specialist
+refactoring-specialist
+python-pro
+data-scientist
+ml-engineer
+mlops-engineer
+docker-expert
+debugger
+test-automator
+surgeon-reviewer
+documentation-engineer
+code-reviewer
+security-auditor

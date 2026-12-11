@@ -19,7 +19,8 @@
 ├── install-pi-stack.sh    # Головний інсталятор: змінні налаштувань, конфіги, Docker-образ, аліас
 ├── install-plugins.sh     # Модуль плагінів: копіює plugins/extensions + реєструє plugins/packages.txt
 ├── install-profiles.sh    # Модуль профілів субагентів (skills): копіює plugins/skills
-├── install-agents.sh      # Модуль кастомних агентів (agents): копіює plugins/agents → ~/.pi-docker/agent/agents/
+├── install-agents.sh      # Модуль кастомних агентів (agents): активні — з реєстру plugins/agents.txt → ~/.pi-docker/agent/agents/
+├── toggle-agent.sh        # Увімкнути/вимкнути каталожного агента: list / enable <name>|--all / disable <name>|--all
 ├── plugins/               # Джерело плагінів (редагуйте тут, не у скриптах!)
 │   ├── extensions/        # Локальні розширення Pi (.ts)
 │   │   ├── safety-gate.ts
@@ -33,6 +34,7 @@
 │   ├── agents/            # Кастомні агенти — типи субагентів для виклику через Agent
 │   │   └── *.md           # ~162 агенти (python-pro, code-reviewer, security-auditor,
 │   │                      #   devops-engineer тощо); frontmatter: name + description + tools
+│   ├── agents.txt         # Реєстр активних за замовчуванням агентів (по одному імені на рядок)
 │   └── packages.txt       # npm-пакети Pi для реєстрації (по одному на рядок)
 ├── uninstall-pi-stack.sh  # Повне видалення середовища (Docker-образ, конфіги, бекапи, аліас)
 ├── list-models.sh         # Список моделей, які підтримує Splash (з GitHub, з кешем)
@@ -50,7 +52,8 @@
     ├── models.json        # Підключення до Splash (http://localhost:8000/v1, контекст 128K)
     ├── settings.json      # Модель, провайдер та масив packages (npm-пакети)
     ├── extensions/        # Встановлені розширення (+ *.bak — бекапи ваших кастомізацій)
-    └── skills/            # Встановлені профілі субагентів (+ *.bak)
+    ├── skills/            # Встановлені профілі субагентів (+ *.bak)
+    └── agents/            # Активні агенти *.md + деактивовані *.md.disabled (перемикає toggle-agent.sh)
 ```
 
 ---
@@ -92,9 +95,23 @@
    * npm-пакет — новий рядок у `plugins/packages.txt` (формат як аргумент `pi install`, наприклад `npm:@foo/bar`).
 2. Запустіть `~/pi-setup/install-plugins.sh` (та/або `install-profiles.sh` / `install-agents.sh`).
 
-Поведінка інсталяції:
+Поведінка інсталяції агентів (`install-agents.sh`):
+* **За замовчуванням активними є лише агенти з реєстру `plugins/agents.txt`** (формат як `packages.txt`: `#` — коментар, порожні рядки ігноруються; за замовчуванням — 13 агентів). Це не роздуває системний промпт усіма ~162 типами.
+* Решта каталожних агентів, що вже лежать у `~/.pi-docker/agent/agents/`, **деактивовуються** перейменуванням у `<name>.md.disabled` (не видаляються — pi файли `.md.disabled` не сканує). Власні кастомізації користувача (файли без відповідника в `plugins/agents/`) не чіпаються.
+* Якщо `agents.txt` немає — попередження та встановлення **всіх** агентів (старта поведінка).
+* Є прапорець `--dry-run`: лише показує, що би зроблено, без змін на диску.
 * Якщо цільовий файл уже існує **і відрізняється** — ваша копія зберігається як `*.bak` (бекапи видаляються разом із `~/.pi-docker` при деінсталяції).
-* Якщо у `~/.pi-docker/agent/` є файли, яких немає в `plugins/` («сироти») — скрипт перелічить їх і **запитає**, чи видалити (у неінтерактивному режимі лишає).
+* Якщо у `~/.pi-docker/agent/` є файли, яких немає в `plugins/` («сироти») — скрипт перелічить їх і **запитає**, чи видалити (у неінтерактивному режимі лишає). Файли `.md.disabled` сиротами не є.
+
+**Увімкнути/вимкнути окремого агента** — `toggle-agent.sh` (у корені `~/pi-setup/`):
+```bash
+~/pi-setup/toggle-agent.sh list                  # три секції: ✅ активні / ⛔ деактивовані / 📦 доступні в каталозі
+~/pi-setup/toggle-agent.sh enable python-pro     # увімкнути агента з каталогу
+~/pi-setup/toggle-agent.sh disable code-reviewer # деактивувати (→ code-reviewer.md.disabled)
+~/pi-setup/toggle-agent.sh enable --all          # увімкнути всіх каталожних агентів
+~/pi-setup/toggle-agent.sh disable --all         # деактивувати всіх активних каталожних агентів
+```
+Власні (некаталожні) агенти та `.md.bak`-файли скрипт ніколи не чіпає.
 
 ### npm-пакети (`@tintinweb/pi-subagents`, `pi-smart-compact`) — тільки через перезбірку образу
 
@@ -189,9 +206,16 @@
   ```bash
   ~/pi-setup/install-profiles.sh
   ```
-* **Оновити кастомних агентів:**
+* **Оновити кастомних агентів** (активними стануть лише з реєстру `plugins/agents.txt`):
   ```bash
   ~/pi-setup/install-agents.sh
+  ~/pi-setup/install-agents.sh --dry-run   # лише перегляд змін, без запису
+  ```
+* **Увімкнути/вимкнути окремого агента без перезбірки** (див. розділ «Плагіни»):
+  ```bash
+  ~/pi-setup/toggle-agent.sh list
+  ~/pi-setup/toggle-agent.sh enable docker-expert
+  ~/pi-setup/toggle-agent.sh disable docker-expert
   ```
 * **Список підтримуваних моделей Splash** (тягнеться з GitHub, кеш 24 год):
   ```bash
