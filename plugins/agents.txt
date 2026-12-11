@@ -6,9 +6,6 @@
 search-specialist
 refactoring-specialist
 python-pro
-data-scientist
-ml-engineer
-mlops-engineer
 docker-expert
 debugger
 test-automator
