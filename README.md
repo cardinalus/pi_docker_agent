@@ -96,10 +96,10 @@
 * Якщо цільовий файл уже існує **і відрізняється** — ваша копія зберігається як `*.bak` (бекапи видаляються разом із `~/.pi-docker` при деінсталяції).
 * Якщо у `~/.pi-docker/agent/` є файли, яких немає в `plugins/` («сироти») — скрипт перелічить їх і **запитає**, чи видалити (у неінтерактивному режимі лишає).
 
-### npm-пакети (`@tintinweb/pi-subagents`) — тільки через перезбірку образу
+### npm-пакети (`@tintinweb/pi-subagents`, `pi-smart-compact`) — тільки через перезбірку образу
 
 > ⚠️ Pi та плагіни встановлюються **всередину Docker-образу як root** під час збірки
-> (`RUN npm install -g @earendil-works/pi-coding-agent @tintinweb/pi-subagents`).
+> (`RUN npm install -g @earendil-works/pi-coding-agent @tintinweb/pi-subagents pi-smart-compact`).
 > Тому **не запускайте `pi install` / `pi update` для npm-пакетів усередині контейнера**:
 > там користувач `node` не має прав на `/usr/local/lib/node_modules` (EACCES), а контейнер
 > `--rm` у будь-якому разі втратив би результат. `install-plugins.sh` лише **реєструє**
@@ -107,6 +107,12 @@
 >
 > ℹ️ Пакет pi: канонічне ім'я — **`@earendil-works/pi-coding-agent`**; `@mariozechner/pi-coding-agent` застаріле (deprecated),
 > а peerDeps `pi-subagents` вимагають саме earendil-works.
+
+**`pi-smart-compact`** — другий npm-пакет у списку: контекст-менеджмент (архівування застарілого tool-output
+під тиском контексту, EESV-компактація з верифікацією, anchors/handoff; команда `/smart-compact`).
+Вимоги пакета: Pi ≥1.6.1 та Node ≥22.19 — образ на `node:22-bookworm-slim`, тому при перезбірці
+слідкуйте, щоб патч Node був свіжий (`node -v` у контейнері). Опційна memory-частина (Mnemopi/Hindsight)
+не встановлюється — compact/cleanup працюють і без неї.
 
 **Оновити версію npm-пакета:** відредагуйте версію/список у Dockerfile-кроці `install-pi-stack.sh`
 (або просто запустіть інсталятор повторно для актуальних версій) → образ перебудується → `/reload` або новий `pid`.
@@ -240,6 +246,12 @@ chmod +x ~/pi-setup/uninstall-pi-stack.sh
 * **Жорстка заборона (без запиту):** читання/зміна будь-яких `.env`-файлів (`.env`, `.env.*`, `*.env`; окрім `.env.example`/`.sample`/`.template`), `.ssh`, `.aws`, `*.pem`, `*.key`, `secrets.*`, `prod.*` — і через read/write/edit, і через bash (читання через `cat`/`rg`/`xxd`/`strings` тощо та запис на `.env`); а також дамп змінних середовища (`printenv`/`env` як команда). Зміни в БД через MCP у неінтерактивному режимі блокуються.
 * **Підтвердження (`Yes / No`):** `git push`, `git reset --hard`, клієнти БД (`psql`, `mysql`, `sqlite3`), деструктивні SQL-запити (`DROP`, `TRUNCATE`, `DELETE`, `ALTER`), міграції `alembic`, `rm -rf` та видалення Docker-ресурсів.
 * **Індикатор швидкості (`speed-meter.ts`):** виводить актуальну швидкість генерації (`⚡ tok/s`) та час відгуку (`TTFT`) у статус-барі Pi.
+
+---
+
+## Контекст-менеджмент (`pi-smart-compact`)
+
+npm-пакет (деталі встановлення — у розділі «npm-пакети» вище): команда `/smart-compact` — архівування застарілого tool-output під тиском контексту та EESV-компактація з верифікацією; дефолтний пресет pressure-first (компактація, коли сесія idle на ~80% контексту), зміни пресету — `/smart-compact settings`.
 
 ---
 

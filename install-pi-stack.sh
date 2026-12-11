@@ -708,7 +708,7 @@ COPY --from=docker:cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr
 # не має прав на запис /usr/local/lib/node_modules, а контейнер --rm
 # втрачає будь-що, встановлене всередині.
 # Увага: @mariozechner/pi-coding-agent застарілий (deprecated) — тільки @earendil-works/*.
-RUN npm install -g @earendil-works/pi-coding-agent @tintinweb/pi-subagents
+RUN npm install -g @earendil-works/pi-coding-agent @tintinweb/pi-subagents pi-smart-compact
 
 
 USER node

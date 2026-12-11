@@ -2,3 +2,4 @@
 # Формат — як аргумент `pi install`. Рядки з '#' та порожні ігноруються.
 # Сам пакет має бути встановлений у Docker-образ (див. Dockerfile в install-pi-stack.sh).
 npm:@tintinweb/pi-subagents
+npm:pi-smart-compact
