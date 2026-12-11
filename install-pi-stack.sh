@@ -708,6 +708,11 @@ COPY --from=docker:cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr
 # не має прав на запис /usr/local/lib/node_modules, а контейнер --rm
 # втрачає будь-що, встановлене всередині.
 # Увага: @mariozechner/pi-coding-agent застарілий (deprecated) — тільки @earendil-works/*.
+# NPM_CACHE_BUST — cache-bust для цього шару: скрипт передає унікальне значення
+# при кожному запуску, тож pi оновлюється до latest замість використання
+# закешованого шару. ВАЖЛИВО: ARG мусить стояти саме перед цим RUN — інакше
+# інвалідуватиметься і весь ланцюг шарів попереду (apt/uv) і збірка сповільниться.
+ARG NPM_CACHE_BUST
 RUN npm install -g @earendil-works/pi-coding-agent @tintinweb/pi-subagents pi-smart-compact
 
 
@@ -717,7 +722,9 @@ WORKDIR /workspace
 ENTRYPOINT ["pi"]
 EOF
 
-docker build -t "$IMAGE_NAME" "$BUILD_DIR"
+# Унікальне значення на кожен запуск: інвалідує лише npm-шар (див. коментар у Dockerfile).
+NPM_CACHE_BUST="$(date +%s)"
+docker build --build-arg "NPM_CACHE_BUST=$NPM_CACHE_BUST" -t "$IMAGE_NAME" "$BUILD_DIR"
 
 # 6/9. Виклик модуля встановлення плагінів
 echo "6/9. Запуск встановлення плагінів..."
