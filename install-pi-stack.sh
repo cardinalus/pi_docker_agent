@@ -69,7 +69,7 @@ if ! command -v splash >/dev/null 2>&1; then
   echo "Встановіть його командою: brew install incoai/tap/splash"
 fi
 
-# 1/8. Копіювання допоміжних файлів у SETUP_DIR
+# 1/9. Копіювання допоміжних файлів у SETUP_DIR
 echo "1/9. Копіювання допоміжних файлів у $SETUP_DIR..."
 for f in models-catalog.conf list-models.sh install-plugins.sh install-profiles.sh install-agents.sh uninstall-pi-stack.sh README.md; do
   if [ -f "$SCRIPT_DIR/$f" ]; then
@@ -120,7 +120,7 @@ catalog_find() { # $1 = ім'я або id; друкує запис або пов
   return 1
 }
 
-# 2/8. Вибір моделі
+# 2/9. Вибір моделі
 echo "2/9. Вибір моделі..."
 
 MENU_IDS=()
@@ -293,7 +293,7 @@ merge_json_into() { # $1 = шлях до JSON-файлу; новий об'єкт
   fi
 }
 
-# 3/8. Конфігурація моделі та налаштувань Pi за замовчуванням
+# 3/9. Конфігурація моделі та налаштувань Pi за замовчуванням
 echo "3/9. Налаштування моделі за замовчуванням (localhost:$SPLASH_PORT)..."
 cat << EOF | merge_json_into "$PI_HOME/agent/settings.json"
 {
@@ -449,6 +449,7 @@ else
   fi
 fi
 
+# 4/9. Створення скрипту запуску pid.sh
 echo "4/9. Створення скрипту запуску $SETUP_DIR/pid.sh..."
 cat << 'EOF' > "$SETUP_DIR/pid.sh"
 #!/usr/bin/env bash
@@ -620,7 +621,7 @@ if [ -S "$DOCKER_SOCK" ]; then
     DOCKER_EXTRA_ARGS=(--group-add "$DOCKER_GID" "${DOCKER_EXTRA_ARGS[@]}")
   fi
 else
-  echo "⚠️ Увага: $DOCKER_SOCK не знайдено — контейнер буде запущено без підтримки Docker-in-Docker."
+  echo "⚠️ Увага: $DOCKER_SOCK не знайдено — контейнер буде запущено без доступу до Docker-демона хоста."
 fi
 
 # Прокидуємо API-ключі в контейнер: websearch.ts читає BRAVE_API_KEY /
@@ -655,7 +656,7 @@ if [ "$CONFIG_ONLY" -eq 1 ]; then
   exit 0
 fi
 
-# 5/8. Збірка Docker-образу
+# 5/9. Збірка Docker-образу
 echo "5/9. Збірка Docker-образу ($IMAGE_NAME)..."
 if ! docker info >/dev/null 2>&1; then
   echo "⏳ Запускаю OrbStack для збірки образу..."
@@ -685,7 +686,7 @@ COPY --from=docker:cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr
 # Пакети встановлюються сюди як root: у runtime-контейнері користувач 'node'
 # не має прав на запис /usr/local/lib/node_modules, а контейнер --rm
 # втрачає будь-що, встановлене всередині.
-# Увага: @mariozechner/pi-coding-agent задепреейчено — тільки @earendil-works/*.
+# Увага: @mariozechner/pi-coding-agent застарілий (deprecated) — тільки @earendil-works/*.
 RUN npm install -g @earendil-works/pi-coding-agent @tintinweb/pi-subagents
 
 
@@ -697,7 +698,7 @@ EOF
 
 docker build -t "$IMAGE_NAME" "$BUILD_DIR"
 
-# 6/8. Виклик модуля встановлення плагінів
+# 6/9. Виклик модуля встановлення плагінів
 echo "6/9. Запуск встановлення плагінів..."
 if [ -x "$SETUP_DIR/install-plugins.sh" ]; then
   "$SETUP_DIR/install-plugins.sh"

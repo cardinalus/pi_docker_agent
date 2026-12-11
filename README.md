@@ -1,6 +1,6 @@
 # Локальний Pi Agent у Docker (OrbStack + Splash + M5 Pro)
 
-Модульний комплект для розгортання та відтворення ізольованого середовища розробки на базі **Pi Coding Agent**, локального рушія **Splash** (модель за замовчуванням `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M`, контекст **128K**) та контейнерів **OrbStack** із підтримкою Python (`uv`), Docker-in-Docker (DooD) та паралельних субагентів.
+Модульний комплект для розгортання та відтворення ізольованого середовища розробки на базі **Pi Coding Agent**, локального рушія **Splash** (модель за замовчуванням `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M`, контекст **128K**) та контейнерів **OrbStack** із підтримкою Python (`uv`), Docker-outside-of-Docker (DooD) та паралельних субагентів.
 
 ## Системні вимоги
 
@@ -32,11 +32,14 @@
 │   │   └── architect/SKILL.md
 │   ├── agents/            # Кастомні агенти — типи субагентів для виклику через Agent
 │   │   └── *.md           # ~162 агенти (python-pro, code-reviewer, security-auditor,
-│   │                      #   devops-engineer тощо); frontmatter: name + description
+│   │                      #   devops-engineer тощо); frontmatter: name + description + tools
 │   └── packages.txt       # npm-пакети Pi для реєстрації (по одному на рядок)
 ├── uninstall-pi-stack.sh  # Повне видалення середовища (Docker-образ, конфіги, бекапи, аліас)
 ├── list-models.sh         # Список моделей, які підтримує Splash (з GitHub, з кешем)
 ├── models-catalog.conf    # Каталог моделей: контекст та індивідуальні flags запуску
+├── lib/
+│   └── common.sh          # Спільні константи інсталяторів (SETUP_DIR, PI_HOME, IMAGE_NAME)
+├── .env.example           # Шаблон API-ключів: скопіюй у .env, заповни, перезапусти інсталятор
 ├── pid.sh                 # Робочий скрипт запуску агента в проєкті (генерується автоматично)
 └── README.md              # Ця документація
 
@@ -59,14 +62,15 @@
    chmod +x ~/pi-setup/*.sh
    ~/pi-setup/install-pi-stack.sh
    ```
-   *(Головний скрипт оновить список моделей з GitHub, **запропонує вибрати модель з інтерактивного меню**, збере Docker-образ і викличе `install-plugins.sh` та `install-profiles.sh`).*
+   *(Головний скрипт оновить список моделей з GitHub, **запропонує вибрати модель з інтерактивного меню**, збере Docker-образ і викличе `install-plugins.sh`, `install-profiles.sh` та `install-agents.sh`).*
 
    Опції запуску:
    ```bash
    ~/pi-setup/install-pi-stack.sh --model qwen36   # одразу обрати модель з каталогу
    ~/pi-setup/install-pi-stack.sh --model OWNER/REPO:VARIANT  # довільна модель
-   ~/pi-setup/install-pi-stack.sh --yes            # без запитань (дефолт Qwen4-35B-A3B)
+   ~/pi-setup/install-pi-stack.sh --yes            # без запитань (дефолт Qwen4-35B-A3B); скорочено -y
    ~/pi-setup/install-pi-stack.sh --config-only    # лише конфіги, без збірки Docker
+   ~/pi-setup/install-pi-stack.sh -h               # довідка по аргументах
    ```
    Дефолтна модель, якщо нічого не вказати: **`unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M`** (128K контексту).
 
@@ -84,7 +88,7 @@
 1. Відредагуйте файл у **`~/pi-setup/plugins/`** (або покладіть новий):
    * розширення — `plugins/extensions/ваш-плагін.ts`;
    * профіль субагента (skill) — `plugins/skills/ім'я/SKILL.md`;
-   * кастомний агент — `plugins/agents/ім'я.md` (frontmatter: `name`, `description`);
+   * кастомний агент — `plugins/agents/ім'я.md` (frontmatter: `name`, `description`, `tools`);
    * npm-пакет — новий рядок у `plugins/packages.txt` (формат як аргумент `pi install`, наприклад `npm:@foo/bar`).
 2. Запустіть `~/pi-setup/install-plugins.sh` (та/або `install-profiles.sh` / `install-agents.sh`).
 
@@ -101,8 +105,8 @@
 > `--rm` у будь-якому разі втратив би результат. `install-plugins.sh` лише **реєструє**
 > пакети з `plugins/packages.txt` у масив `packages` файла `settings.json` (ідемпотентно).
 >
-> ℹ️ Пакет pi: канонічне ім'я — **`@earendil-works/pi-coding-agent`**; старе
-> `@mariozechner/pi-coding-agent` задепреейчене, а peerDeps `pi-subagents` вимагають саме earendil-works.
+> ℹ️ Пакет pi: канонічне ім'я — **`@earendil-works/pi-coding-agent`**; `@mariozechner/pi-coding-agent` застаріле (deprecated),
+> а peerDeps `pi-subagents` вимагають саме earendil-works.
 
 **Оновити версію npm-пакета:** відредагуйте версію/список у Dockerfile-кроці `install-pi-stack.sh`
 (або просто запустіть інсталятор повторно для актуальних версій) → образ перебудується → `/reload` або новий `pid`.
@@ -127,7 +131,7 @@
 ```
 
 > ℹ️ **Поле `контекст_K`** має бути цілим числом (в K токенів) або `auto`.
-> Некоректні значення (напр. `128k`, `12a`) інсталятор і `pid.sh` automatisch
+> Некоректні значення (напр. `128k`, `12a`) інсталятор і `pid.sh` автоматично
 > замінюють на `auto` — для `models.json` Pi береться дефолт `MAX_CONTEXT_K` (128K),
 > а `splash serve` запускається без `--max-context` (планувальник пам'яті Splash).
 >
@@ -138,7 +142,7 @@
 > ⚠️ Не додавайте глобальний `--activations auto` в `pid.sh`: для Qwen4-35B-A3B та Inkling-2-Mini
 > Splash свідомо дефолтить `bf16` (int8-шляхи не дають виграшу на prefill і псують якість токенів).
 
-### Покрокова зміна моделі:
+### Покрокова зміна моделі
 1. Перевірте, що є у Splash: `~/pi-setup/list-models.sh` (тягнеться з GitHub, кеш 24 год).
 2. Запустіть інсталятор з новою моделлю (Docker-образ уже закешований, оновлення конфігів — кілька секунд):
    ```bash
@@ -147,7 +151,7 @@
    ```
 3. При наступному виклику **`pid`** Splash автоматично підніметься з новою моделлю та її flags.
 
-### Інші параметри (порт, таймаут простою, дефолт контексту для нових моделей):
+### Інші параметри (порт, таймаут простою, дефолт контексту для нових моделей)
 винесені на початок файлу **`~/pi-setup/install-pi-stack.sh`** (`SPLASH_PORT`, `IDLE_DELAY_SEC`, `MAX_CONTEXT_K`) — після зміни запустіть інсталятор повторно.
 
 ---
@@ -237,6 +241,8 @@ chmod +x ~/pi-setup/uninstall-pi-stack.sh
 * **Підтвердження (`Yes / No`):** `git push`, `git reset --hard`, клієнти БД (`psql`, `mysql`, `sqlite3`), деструктивні SQL-запити (`DROP`, `TRUNCATE`, `DELETE`, `ALTER`), міграції `alembic`, `rm -rf` та видалення Docker-ресурсів.
 * **Індикатор швидкості (`speed-meter.ts`):** виводить актуальну швидкість генерації (`⚡ tok/s`) та час відгуку (`TTFT`) у статус-барі Pi.
 
+---
+
 ## Інструмент веб-доступу (`webfetch.ts`)
 
 Реєструє інструмент `webfetch` — завантаження вмісту URL як тексту (HTML → текст з витягнутим `<title>`).
@@ -246,12 +252,14 @@ chmod +x ~/pi-setup/uninstall-pi-stack.sh
 * Валідація схеми: лише `http`/`https`
 * Закриває розрив сумісності: ~37 кастомних агентів у `plugins/agents/` заявляють інструмент `WebFetch`, якого в Pi немає вбудовано
 
+---
+
 ## API-ключі та секрети (`.env` → `secrets.env`)
 
 API-ключі для інструментів (`websearch.ts` — Brave Search, та будь-яких інших) налаштовуються через файл `.env` у каталозі інсталятора (`~/pi-setup/`):
 
 1. `cp .env.example .env`
-2. Заповніть значення: `BRAVE_API_KEY=...` (безкоштовний ключ — https://brave.com/search/api/)
+2. Заповніть значення: `BRAVE_API_KEY=...` (безкоштовний ключ — [brave.com/search/api](https://brave.com/search/api/))
 3. Запустіть `install-pi-stack.sh` (або `--config-only` — перезбірка образу не потрібна)
 
 Що робить інсталятор із `.env`:
@@ -265,11 +273,13 @@ API-ключі для інструментів (`websearch.ts` — Brave Search,
 
 Якщо `.env` відсутній — `secrets.env` не змінюється (видалення `.env` не вбиває вже налаштовані ключі).
 
+---
+
 ## Інструмент пошуку (`websearch.ts`)
 
 Реєструє інструмент `websearch` — пошук у вебі, повертає список (заголовок, URL, уривок). Два провайдери:
 
-1. **Brave Search API** — рекомендовано: безкоштовний ключ (2000 запитів/міс) на https://brave.com/search/api/. Додайте `BRAVE_API_KEY` (або `WEBSEARCH_API_KEY`) у `.env` та повторіть інсталятор (див. розділ «API-ключі та секрети» вище) — інструмент використає його автоматично
+1. **Brave Search API** — рекомендовано: безкоштовний ключ (2000 запитів/міс) на [brave.com/search/api](https://brave.com/search/api/). Додайте `BRAVE_API_KEY` (або `WEBSEARCH_API_KEY`) у `.env` та повторіть інсталятор (див. розділ «API-ключі та секрети» вище) — інструмент використає його автоматично
 2. **DuckDuckGo Lite** — фолбек без ключа: парсинг HTML видачі, реклама відфільтровується. ⚠️ Може повертати challenge (HTTP 202) замість результатів — DDG не любить частих запитів; для надійного пошуку краще ключ Brave
 
 Якщо Brave є, але тимчасово недоступний (напр. 429) — автоматичний фолбек на DuckDuckGo з позначкою у відповіді.
