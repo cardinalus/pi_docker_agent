@@ -30,6 +30,20 @@
  * Глобальний AGENTS_DIR (getAgentDir()/agents) НЕ змінюється — лише читається
  * як джерело. Глобальний реєстр plugins/agents.txt не чіпається.
  *
+ * Модель активації:
+ *   * Матеріалізація = активація: pi-subagents перечитує <cwd>/.pi/agents/
+ *     перед КОЖНИМ викликом інструмента Agent (джерело: dist/index.js:1793
+ *     у встановленому розширенні pi-subagents), тож щойно зматеріалізований
+ *     файл доступний для spawn одразу — /reload не потрібен.
+ *   * Видалення файлу = миттєва деактивація: агент стає недоступним для spawn одразу.
+ *   * Перелік типів у підказці інструмента Agent оновлюється при /reload або
+ *     новій сесії, але spawn-резолв (який файл реально знайдено) працює одразу.
+ *
+ * Design decision: інтерактивний пікер `add` навмисно показує ЛИШЕ глобально
+ * деактивованих агентів ("додати те, чого бракує"): глобально активний агент
+ * уже доступний проєкту, а project-override для нього можна додати явно через
+ * `add <name>` (findSource знаходить і `.md`, і `.md.disabled`).
+ *
  * Zero-dependency (окрім імпортів з @earendil-works/pi-coding-agent):
  * install-plugins.sh копіює одиночний .ts-файл без node_modules.
  * Завантажується через jiti — build-крок не потрібен (сумісно з Node 22).
@@ -188,6 +202,64 @@ function listProjectAgents(ctx: ExtensionCommandContext): SelectItem[] {
 	return items;
 }
 
+/**
+ * Розкриття записів манифесту через джерела AGENTS_DIR: для кожного імені n з
+ * манифесту — саме n та frontmatter `name` джерела findSource(n) (якщо джерело
+ * є). Вони можуть відрізнятися: матеріалізований файл іменується за frontmatter
+ * (`<name>.md`), а не за рядком манифесту. Потрібно і для виключень зомбі, і
+ * для розрізнення «справжній зомбі» vs «файл належить іншому запису манифесту».
+ */
+function expandManifestNames(manifest: string[]): Map<string, string[]> {
+	const expanded = new Map<string, string[]>();
+	for (const name of manifest) {
+		const names = [name];
+		const source = findSource(name);
+		if (source) names.push(source.info.agentName);
+		expanded.set(name, names);
+	}
+	return expanded;
+}
+
+/**
+ * Зомбі project-агенти (G4): зматеріалізовані файли в `<cwd>/.pi/agents/`, яких
+ * НЕМАє в манифесті — ані за базовим іменем файлу, ані за frontmatter `name`
+ * (з розкриттям записів через джерела: запис "foo" з джерелом `name: bar`
+ * виключає і foo.md, і bar.md — інакше bar.md хибно ставав «зомбі», хоча
+ * remove лише видаляв би файл, поки рядок "foo" лишається в манифесті →
+ * ре-матеріалізація на наступному session_start).
+ * Такі файли з'являються, наприклад, якщо рядок з манифесту видалили вручну,
+ * але файл лишився. Агент із такого файлу все одно spawn-иться (discovery
+ * pi-subagents читає сам каталог) — тому remove має вміти їх чистити.
+ */
+function listZombieProjectAgents(cwd: string): AgentInfo[] {
+	const dir = projectAgentsDir(cwd);
+	// Виключення — розгорнуті імена манифесту (ім'я запису ТА frontmatter name
+	// його джерела), а не ЛИШЕ literal-рядки манифесту.
+	const excluded = new Set<string>();
+	for (const names of expandManifestNames(readManifest(cwd)).values()) {
+		for (const n of names) excluded.add(n);
+	}
+	let entries: fs.Dirent[];
+	try {
+		entries = fs.readdirSync(dir, { withFileTypes: true });
+	} catch {
+		return [];
+	}
+	const result: AgentInfo[] = [];
+	for (const entry of entries) {
+		if (!entry.name.endsWith(".md")) continue;
+		if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+		const baseName = entry.name.slice(0, -".md".length);
+		const info = agentInfo(baseName, path.join(dir, entry.name));
+		// Зомбі — якщо жодна з двох форм імені (файл / frontmatter) не входить у
+		// розгорнуте виключення манифесту.
+		if (excluded.has(baseName) || excluded.has(info.agentName)) continue;
+		result.push(info);
+	}
+	result.sort((a, b) => a.agentName.localeCompare(b.agentName));
+	return result;
+}
+
 function errMessage(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
@@ -210,7 +282,13 @@ function manifestPath(cwd: string): string {
 /** Зчитати frontmatter файла; будь-яка помилка (відсутній блок, пошкоджений YAML) — порожній об'єкт. */
 function readAgentFrontmatter(filePath: string): AgentFrontmatter {
 	try {
-		const { frontmatter } = parseFrontmatter<AgentFrontmatter>(fs.readFileSync(filePath, "utf-8"));
+		let content = fs.readFileSync(filePath, "utf-8");
+		// Знімаємо початковий UTF-8 BOM: завантажувач pi (parseAgentFrontmatter у
+		// pi-subagents) його теж знімає — без цього файл з BOM парситься як {} і ми
+		// хибно рапортуємо «агент НЕ активовано» (та слабшаємо зіставлення
+		// frontmatter у removeMaterializedFiles для таких файлів).
+		if (content.charCodeAt(0) === 0xfeff) content = content.slice(1);
+		const { frontmatter } = parseFrontmatter<AgentFrontmatter>(content);
 		return frontmatter;
 	} catch {
 		return {};
@@ -398,19 +476,22 @@ function materializeAgent(cwd: string, baseName: string): MaterializeOutcome {
  * якщо його базове ім'я або frontmatter `name` входить у namesToMatch (туди входять
  * ім'я з манифесту ТА frontmatter name джерела — вони можуть відрізнятися).
  * Працює навіть, якщо джерело в AGENTS_DIR вже зникло.
+ * G3: для кожного matched-файла додатково видаляємо сусіда `<file>.md.bak` (відсутній
+ * .bak — НЕ помилка). .bak-видалення репортимо окремо від .md-видалень.
  */
 function removeMaterializedFiles(
 	cwd: string,
 	namesToMatch: Set<string>,
-): { removed: string[]; failed: Array<{ file: string; reason: string }> } {
+): { removed: string[]; removedBak: string[]; failed: Array<{ file: string; reason: string }> } {
 	const dir = projectAgentsDir(cwd);
 	let entries: fs.Dirent[];
 	try {
 		entries = fs.readdirSync(dir, { withFileTypes: true });
 	} catch {
-		return { removed: [], failed: [] };
+		return { removed: [], removedBak: [], failed: [] };
 	}
 	const removed: string[] = [];
+	const removedBak: string[] = [];
 	const failed: Array<{ file: string; reason: string }> = [];
 	for (const entry of entries) {
 		if (!entry.name.endsWith(".md")) continue;
@@ -420,16 +501,29 @@ function removeMaterializedFiles(
 		const matches =
 			namesToMatch.has(fileBase) || (typeof fmName === "string" && namesToMatch.has(fmName.trim()));
 		if (!matches) continue;
+		const mdPath = path.join(dir, entry.name);
 		try {
-			fs.unlinkSync(path.join(dir, entry.name));
+			fs.unlinkSync(mdPath);
 			removed.push(entry.name);
 		} catch (err) {
 			// Помилку unlink НЕ проковгуємо — інакше notify бреше "вже видалено", хоча
 			// файл існує (zombie-агент). Збираємо для звіту в cmdRemove.
 			failed.push({ file: entry.name, reason: errMessage(err) });
+			continue;
+		}
+		// Сусідній бекап (конвенція матеріалізації: `<name>.md.bak`) — теж прибираємо.
+		const bakPath = `${mdPath}.bak`;
+		try {
+			fs.unlinkSync(bakPath);
+			removedBak.push(`${entry.name}.bak`);
+		} catch (err) {
+			// Відсутній .bak — нормальний випадок (бекап робився лише при розбіжності).
+			if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+				failed.push({ file: `${entry.name}.bak`, reason: errMessage(err) });
+			}
 		}
 	}
-	return { removed, failed };
+	return { removed, removedBak, failed };
 }
 
 /** Нормалізувати введене ім'я: дозволити "<name>.md" / "<name>.md.disabled". */
@@ -651,15 +745,54 @@ async function cmdAdd(ctx: ExtensionCommandContext, name: string, rawName: strin
 	}
 
 	const outcome = materializeAgent(ctx.cwd, name);
-	if (outcome.status === "materialized") {
-		ctx.ui.notify(`📦 Матеріалізовано: ${projectAgentsDir(ctx.cwd)}/${outcome.info.agentName}.md`, "info");
-		if (outcome.backedUp) {
-			const file = `${projectAgentsDir(ctx.cwd)}/${outcome.info.agentName}.md`;
-			ctx.ui.notify(`⚠️ ${file} відрізнявся від джерела — стару копію збережено як ${file}.bak`, "warning");
-		}
-	} else {
+	if (outcome.status !== "materialized") {
 		ctx.ui.notify(`⚠️ ${outcome.reason}`, "warning");
+		return;
 	}
+	ctx.ui.notify(`📦 Матеріалізовано: ${projectAgentsDir(ctx.cwd)}/${outcome.info.agentName}.md`, "info");
+	if (outcome.backedUp) {
+		const file = `${projectAgentsDir(ctx.cwd)}/${outcome.info.agentName}.md`;
+		ctx.ui.notify(`⚠️ ${file} відрізнявся від джерела — стару копію збережено як ${file}.bak`, "warning");
+	}
+
+	// G1: явне підтвердження активації. Матеріалізація = активація (pi-subagents
+	// перечитує .pi/agents/ перед кожним викликом Agent), тож перевіряємо, що цільовий
+	// файл справді існує і pi реєструє його саме під іменем агента — інакше notify
+	// "активовано" брехав би.
+	if (!isValidAgentName(outcome.info.agentName)) {
+		ctx.ui.notify(
+			`❌ Помилка активації: некоректне ім'я у frontmatter: '${outcome.info.agentName}' — агент НЕ активовано.`,
+			"error",
+		);
+		return;
+	}
+	const target = path.join(projectAgentsDir(ctx.cwd), `${outcome.info.agentName}.md`);
+	if (!fs.existsSync(target)) {
+		ctx.ui.notify(
+			`❌ Помилка активації: матеріалізація повідомила про успіх, але файла ${target} немає — агент НЕ активовано.`,
+			"error",
+		);
+		return;
+	}
+	// Реєстраційне ім'я записаного файла обчислюємо ТАКОЖ САМО, як pi: frontmatter
+	// `name`, якщо він є (trim, непорожній), інакше — базове ім'я файла (той самий
+	// fallback, що й в agentInfo). Відсутність `name:` у записаному файлі — НЕ помилка,
+	// коли база файла дорівнює outcome.info.agentName (саме тоді agentInfo використав
+	// fallback). Помилка лишається для справжніх розбіжностей (напр. псування запису).
+	const fmName = readAgentFrontmatter(target).name;
+	const declared = typeof fmName === "string" && fmName.trim() ? fmName.trim() : undefined;
+	const registered = declared ?? path.basename(target, ".md");
+	if (registered !== outcome.info.agentName) {
+		ctx.ui.notify(
+			`❌ Помилка активації: ${target} pi реєструє як '${registered}', а очікувався '${outcome.info.agentName}' — агент НЕ активовано.`,
+			"error",
+		);
+		return;
+	}
+	ctx.ui.notify(
+		`✅ Агента активовано: ${outcome.info.agentName} — pi-subagents перечитує ${ctx.cwd}/.pi/agents/ перед кожним викликом Agent; доступний одразу, без /reload.`,
+		"info",
+	);
 }
 
 async function cmdRemove(ctx: ExtensionCommandContext, name: string, rawName: string): Promise<void> {
@@ -673,6 +806,21 @@ async function cmdRemove(ctx: ExtensionCommandContext, name: string, rawName: st
 			return;
 		}
 		const items = listProjectAgents(ctx);
+		// G4: у пікер також входять зомбі-агенти (зматеріалізовані, але не з манифесту) —
+		// вони лишаються spawn-ними, і користувач може хотіти прибрати саме їх.
+		// Value — ім'я агента (frontmatter name, або базове ім'я файлу, якщо frontmatter
+		// порожній); логіка видалення нижче вміє обробляти випадок "немає в манифесті".
+		for (const zombie of listZombieProjectAgents(ctx.cwd)) {
+			items.push({
+				value: zombie.agentName,
+				label: `${zombie.agentName} ⚠️ поза манифестом`,
+				description:
+					zombie.description.length > MAX_DESC_LEN
+						? `${zombie.description.slice(0, MAX_DESC_LEN - 1)}…`
+						: zombie.description,
+			});
+		}
+		items.sort((a, b) => a.label.localeCompare(b.label));
 		if (items.length === 0) {
 			ctx.ui.notify("ℹ️ У проєкті немає агентів — додайте: /project-agents add", "info");
 			return;
@@ -686,49 +834,107 @@ async function cmdRemove(ctx: ExtensionCommandContext, name: string, rawName: st
 	}
 
 	const manifest = readManifest(ctx.cwd);
-	if (!manifest.includes(name)) {
-		ctx.ui.notify(`ℹ️ Агента '${name}' немає в манифесті ${manifestPath(ctx.cwd)}.`, "info");
+	const inManifest = manifest.includes(name);
+
+	// Множина імен для зіставлення зматеріалізованих файлів: ім'я з манифесту +
+	// frontmatter name джерела (вони можуть відрізнятися). Для зомбі (G4) name —
+	// це ім'я самого файла (базове або frontmatter), а removeMaterializedFiles
+	// зіставляє обидві форми.
+	const namesToMatch = new Set<string>([name]);
+	const source = findSource(name);
+	if (source) namesToMatch.add(source.info.agentName);
+
+	// G5: файли СПЕРШУ, манифест — ВТОРИМ. Якщо unlink файлу не вдався — перериваємось
+	// ДО того, як чіпнути манифест: зомбі-агент, що лишився активним, кращий за
+	// розсинхронізацію манифесту з файлами (рядок з манифесту зник, а файл лишився —
+	// агент продовжує spawn-итись попри те, що манифест про нього мовчить).
+	const { removed, removedBak, failed } = removeMaterializedFiles(ctx.cwd, namesToMatch);
+	if (failed.length > 0) {
+		// Розрізняємо два стани: якщо хоча б один .md уже видалено — агент деактивований,
+		// і «видалення скасовано / може лишитись активним» було б брехливим (лишились
+		// хіба бекапи); інакше (упали всі unlink .md; .bak-помилка можлива лише після
+		// успішного .md, тож у цю гілку вона не потрапляє) — лишаємо поточне
+		// формулювання «скасовано». Манифест у будь-якому разі не чіпано (G5).
+		const mdDeleted = removed.length > 0;
+		for (const f of failed) {
+			const failedPath = path.join(projectAgentsDir(ctx.cwd), f.file);
+			ctx.ui.notify(
+				mdDeleted
+					? `❌ Не вдалося видалити ${failedPath}: ${f.reason}. Але ${removed.join(", ")} вже видалено — агент деактивовано; манифест ${manifestPath(ctx.cwd)} не чіпано: якщо рядок про цього агента там є, зніміть його (/project-agents remove ${name}), інакше на наступному session_start він ре-матеріалізується. Бекап(и) видаліть вручну.`
+					: `❌ Не вдалося видалити ${failedPath}: ${f.reason} — видалення скасовано, манифест ${manifestPath(ctx.cwd)} не чіпано; агент може лишитись активним, спробуйте видалити файл вручну.`,
+				"error",
+			);
+		}
 		return;
 	}
 
+	if (!inManifest) {
+		// G4 зомбі: запису в манифесті немає. Якщо файл існував і його видалено —
+		// репортимо; інакше лишаємо інформаційне повідомлення "немає в манифесті".
+		const deleted = [...removed, ...removedBak];
+		if (deleted.length > 0) {
+			// Спершу перевіряємо, що видалений файл НЕ належить якомусь запису
+			// манифесту під ІНШИМ іменем (frontmatter `name` джерела ≠ рядок
+			// манифесту, напр. манифест "foo" → матеріалізований bar.md). Тоді це
+			// не зомбі: рядок манифесту лишився — на наступному session_start
+			// агент ре-матеріалізується, і «✅ зомбі-агента видалено» брехало б.
+			const mapped: string[] = [];
+			for (const [entry, names] of expandManifestNames(manifest)) {
+				if (names.some((n) => namesToMatch.has(n))) mapped.push(entry);
+			}
+			if (mapped.length > 0) {
+				ctx.ui.notify(
+					`⚠️ Видалено ${deleted.join(", ")}, але це не зомбі: у манифесті ${manifestPath(ctx.cwd)} лишився запис ${mapped.map((m) => `'${m}'`).join(", ")}, який матеріалізується саме в цей файл — на наступному session_start агент ре-матеріалізується. Щоб прибрати назавжди: /project-agents remove ${mapped[0]} (базове ім'я з манифесту); якщо агент потрібен — додати знову: /project-agents add ${mapped[0]}.`,
+					"warning",
+				);
+				return;
+			}
+			ctx.ui.notify(
+				`✅ Зомбі-агента '${name}' видалено з ${projectAgentsDir(ctx.cwd)}: ${deleted.join(", ")} (у манифесті його немає).`,
+				"info",
+			);
+		} else {
+			ctx.ui.notify(`ℹ️ Агента '${name}' немає в манифесті ${manifestPath(ctx.cwd)}.`, "info");
+		}
+		return;
+	}
+
+	// Файли вже видалено (або їх немає) — тепер знімаємо рядок з манифесту.
 	let manifestUpdated: boolean;
 	try {
 		manifestUpdated = removeFromManifest(ctx.cwd, name);
 	} catch (err) {
-		ctx.ui.notify(`❌ Не вдалося оновити манифест ${manifestPath(ctx.cwd)}: ${errMessage(err)}`, "error");
+		ctx.ui.notify(
+			`❌ Файли агента вже видалено, але не вдалося оновити манифест ${manifestPath(ctx.cwd)}: ${errMessage(err)} — видаліть рядок '${name}' з цього файлу вручну (інакше агент ре-матеріалізується на наступному session_start).`,
+			"error",
+		);
 		return;
 	}
 	if (!manifestUpdated) {
 		// Defense in depth: readManifest() вище знайшов це ім'я, тож false — аномалія
-		// (наприклад, файл манифесту змінився між читаннями). Не видаляємо файли і не
-		// репортимо успіх — інакше зомбі-агент лишається в проєкті без жодного сигналу.
-		ctx.ui.notify(`❌ Не вдалося оновити манифест ${manifestPath(ctx.cwd)}: рядок '${name}' не знайдено — видалення скасовано.`, "error");
+		// (наприклад, файл манифесту змінився між читаннями). Файли вже видалено (G5 —
+		// файли перші), тож агент уже деактивований; але манифест брудний — репортимо
+		// точну інструкцію ручного виправлення, успіх НЕ репортимо.
+		ctx.ui.notify(
+			`❌ Файли агента вже видалено, але не вдалося оновити манифест ${manifestPath(ctx.cwd)}: рядок '${name}' не знайдено — якщо він там з'явиться знову, видаліть його вручну (інакше агент ре-матеріалізується на наступному session_start).`,
+			"error",
+		);
 		return;
 	}
 
-	// Зматеріалізований файл може мати frontmatter name, що відрізняється від імені
-	// в манифесті — тому в множину входять обидва імені.
-	const namesToMatch = new Set<string>([name]);
-	const source = findSource(name);
-	if (source) namesToMatch.add(source.info.agentName);
-	const { removed, failed } = removeMaterializedFiles(ctx.cwd, namesToMatch);
-	if (failed.length > 0) {
-		for (const f of failed) {
-			ctx.ui.notify(
-				`❌ Не вдалося видалити ${path.join(projectAgentsDir(ctx.cwd), f.file)}: ${f.reason} — агент може лишитись активним; спробуйте видалити файл вручну.`,
-				"error",
-			);
-		}
-		if (removed.length === 0) {
-			ctx.ui.notify(`ℹ️ Прибрано '${name}' з манифесту, але жоден файл не видалено (див. помилки вище).`, "info");
-			return;
-		}
-	}
-	if (removed.length > 0) {
-		ctx.ui.notify(`✅ Прибрано '${name}' з манифесту та видалено: ${removed.join(", ")}`, "info");
+	if (removed.length > 0 || removedBak.length > 0) {
+		const parts: string[] = [];
+		if (removed.length > 0) parts.push(removed.join(", "));
+		if (removedBak.length > 0) parts.push(`бекапи: ${removedBak.join(", ")}`);
+		ctx.ui.notify(`✅ Прибрано '${name}' з манифесту та видалено: ${parts.join("; ")}`, "info");
 	} else {
-		// "вже був видалений" — ЛИШЕ коли немає жодної помилки unlink (інакше брехливий
-		// репорт для zombie-агента, файл який існує).
-		ctx.ui.notify(`✅ Прибрано '${name}' з манифесту (файл в ${projectAgentsDir(ctx.cwd)} не знайдено — вже був видалений).`, "info");
+		// Немає жодної помилки unlink і жодного видаленого файла — але НЕ стверджуємо,
+		// що каталог чистий: міг лишитися stale-файл під ТРЕТІМ іменем (матеріалізований
+		// тоді, коли frontmatter `name` джерела відрізнявся) — такий orphan лишається
+		// spawn-ним, і «вже був видалений» брехало б.
+		ctx.ui.notify(
+			`✅ Прибрано '${name}' з манифесту (очікуваних файлів не знайдено — якщо агент лишається активним, перевірте ${projectAgentsDir(ctx.cwd)}: зайві файли remove-пікер покаже як «⚠️ поза манифестом»).`,
+			"info",
+		);
 	}
 }
