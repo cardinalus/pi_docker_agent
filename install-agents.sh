@@ -11,15 +11,21 @@ fi
 # shellcheck source=lib/common.sh
 . "$SCRIPT_DIR/lib/common.sh"
 
+PLUGINS_SRC="$SCRIPT_DIR/plugins"
 AGENTS_DIR="$PI_HOME/agent/agents"
 AGENTS_SRC="$SCRIPT_DIR/plugins/agents"
 AGENT_REGISTRY="$SCRIPT_DIR/plugins/agents.txt"
+# Глобальні правила агента: plugins/AGENTS.md → батьківський каталог
+# AGENTS_DIR, тобто $PI_HOME/agent/AGENTS.md (корінь agent-каталогу pi).
+AGENTS_MD_SRC="$PLUGINS_SRC/AGENTS.md"
+AGENTS_MD_DST="$(dirname "$AGENTS_DIR")/AGENTS.md"
 
 usage() {
   cat <<EOF
 Використання: $(basename "$0") [--dry-run]
 
-Встановлює кастомних агентів з plugins/agents/ у $AGENTS_DIR.
+Встановлює кастомних агентів з plugins/agents/ у $AGENTS_DIR
+та глобальні правила plugins/AGENTS.md у $AGENTS_MD_DST.
 За замовчуванням активними є лише агенти з реєстру plugins/agents.txt;
 решта каталожних агентів деактивовані (*.md.disabled) — вмикати через
 toggle-agent.sh.
@@ -225,7 +231,45 @@ if [ ${#orphans[@]} -gt 0 ]; then
 fi
 
 # ---------------------------------------------------------------
-# 4. Підсумок
+# 4. Глобальні правила (AGENTS.md)
+#    plugins/AGENTS.md → $PI_HOME/agent/AGENTS.md (батьківський
+#    каталог AGENTS_DIR). Це глобальні правила агента (конвенції
+#    поведінки + роль Orchestrator), які pi читає з кореня
+#    agent-каталогу: після uninstall-pi-stack.sh (rm -rf $PI_HOME)
+#    вони відновлюються повторною інсталяцією разом з агентами.
+# ---------------------------------------------------------------
+AGENTS_MD_STATUS="missing"
+if [ ! -f "$AGENTS_MD_SRC" ]; then
+  echo "  ⚠️  $AGENTS_MD_SRC не знайдено — глобальні правила пропущено."
+elif [ "$DRY_RUN" = "yes" ]; then
+  if [ -f "$AGENTS_MD_DST" ] && ! cmp -s "$AGENTS_MD_SRC" "$AGENTS_MD_DST"; then
+    echo "  [dry-run] існуючий AGENTS.md зберігся б як AGENTS.md.bak і був би замінений"
+  elif [ -f "$AGENTS_MD_DST" ]; then
+    echo "  [dry-run] AGENTS.md вже актуальний"
+  else
+    echo "  [dry-run] скопійовано глобальні правила: $AGENTS_MD_SRC → $AGENTS_MD_DST"
+  fi
+  AGENTS_MD_STATUS="dry-run"
+elif [ -f "$AGENTS_MD_DST" ]; then
+  if cmp -s "$AGENTS_MD_SRC" "$AGENTS_MD_DST"; then
+    echo "  ✅ AGENTS.md вже актуальний"
+    AGENTS_MD_STATUS="up-to-date"
+  else
+    cp "$AGENTS_MD_DST" "$AGENTS_MD_DST.bak"
+    echo "  ⚠️  Існуючий AGENTS.md збережено як AGENTS.md.bak"
+    cp "$AGENTS_MD_SRC" "$AGENTS_MD_DST"
+    echo "  ✅ Глобальні правила оновлено: $AGENTS_MD_DST"
+    AGENTS_MD_STATUS="backed-up"
+  fi
+else
+  mkdir -p "$(dirname "$AGENTS_MD_DST")"
+  cp "$AGENTS_MD_SRC" "$AGENTS_MD_DST"
+  echo "  ✅ Глобальні правила встановлено: $AGENTS_MD_DST"
+  AGENTS_MD_STATUS="installed"
+fi
+
+# ---------------------------------------------------------------
+# 5. Підсумок
 # ---------------------------------------------------------------
 echo ""
 if [ "$DRY_RUN" = "yes" ]; then
@@ -239,6 +283,17 @@ if [ "$REGISTRY_FOUND" = "yes" ]; then
 fi
 echo "   📦 Каталог агентів: $AGENTS_SRC"
 echo "   📂 Встановлено до: $AGENTS_DIR"
+if [ "$AGENTS_MD_STATUS" = "missing" ]; then
+  echo "   ⚠️ Глобальні правила: джерело не знайдено — пропущено"
+elif [ "$AGENTS_MD_STATUS" = "dry-run" ]; then
+  echo "   📜 Глобальні правила: [dry-run] змін не буде (див. вище)"
+elif [ "$AGENTS_MD_STATUS" = "up-to-date" ]; then
+  echo "   📜 Глобальні правила: вже актуальні ($AGENTS_MD_DST)"
+elif [ "$AGENTS_MD_STATUS" = "backed-up" ]; then
+  echo "   📜 Глобальні правила: встановлено $AGENTS_MD_DST (попередню копію збережено як AGENTS.md.bak)"
+else
+  echo "   📜 Глобальні правила: встановлено $AGENTS_MD_DST"
+fi
 echo "   ℹ️  Перемикати агентами: ./toggle-agent.sh list|enable|disable"
 if [ "$REGISTRY_FOUND" = "yes" ]; then
   echo "✅ Кастомні агенти встановлено (активні — з реєстру $AGENT_REGISTRY)."
