@@ -14,4 +14,3 @@ surgeon-reviewer
 documentation-engineer
 code-reviewer
 security-auditor
-prompt-engineer
