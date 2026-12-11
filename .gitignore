@@ -4,3 +4,7 @@
 .idea/
 # macOS
 .DS_Store
+# Згенеровані project-агенти (відновлюються з .pi/agents.txt через project-agents extension).
+# Патерн анкорений через **/ — ігнорує .pi/agents/ на будь-якій глибині (напр., якщо pi
+# запущено з підкаталогу більшого репо). Манифест .pi/agents.txt НЕ ігнорується.
+**/.pi/agents/
