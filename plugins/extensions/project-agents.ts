@@ -38,7 +38,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { CONFIG_DIR_NAME, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, DynamicBorder, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { Container, type SelectItem, SelectList, Text } from "@earendil-works/pi-tui";
 
 /**
  * Поля frontmatter, які нас цікавлять. Значення — `unknown`, бо
@@ -64,6 +65,128 @@ type MaterializeOutcome =
 
 /** Ліміт рядків у notify для списку неактивних агентів (їх може бути ~150). */
 const MAX_LISTED_DISABLED = 40;
+
+/** Максимальна довжина опису агента в рядках SelectList (щоб не розпирав колонку). */
+const MAX_DESC_LEN = 80;
+
+/**
+ * Загальний інтерактивний вибір через пошуковий SelectList (pi-tui): друковані
+ * символи — фільтр, ↑↓ — навігація, Enter — вибір, Esc — скасування.
+ * Повертає value вибраного елемента або undefined (скасовано).
+ */
+async function pickFromList(
+	ctx: ExtensionCommandContext,
+	title: string,
+	items: SelectItem[],
+): Promise<string | undefined> {
+	return await ctx.ui.custom<string | undefined>((tui, theme, _kb, done) => {
+		const container = new Container();
+		container.addChild(new DynamicBorder((str: string) => theme.fg("accent", str)));
+		container.addChild(new Text(theme.fg("accent", theme.bold(title))));
+
+		// Ручний стан фільтра: SelectList.handleInput (pi-tui 1.9.1) реагує ЛИШЕ на
+		// keybinding-и (↑↓/PageUp/PageDown/Enter/Esc) і ігнорує друковані символи —
+		// setFilter() в рантаймі ніхто не викликає. Тому друковані клавіші та
+		// Backspace обробляємо тут самі; решту кейів форвардимо SelectList-у.
+		let filter = "";
+
+		const selectList = new SelectList(items, Math.min(items.length, 12), {
+			selectedPrefix: (text) => theme.fg("accent", text),
+			selectedText: (text) => theme.fg("accent", text),
+			description: (text) => theme.fg("muted", text),
+			scrollInfo: (text) => theme.fg("dim", text),
+			noMatch: (text) => theme.fg("warning", text),
+		});
+		selectList.onSelect = (item) => done(item.value);
+		selectList.onCancel = () => done(undefined);
+		container.addChild(selectList);
+
+		container.addChild(new Text(theme.fg("dim", "typing — пошук (від початку імені) • ↑↓ — навігація • enter — вибір • esc — скасувати")));
+		container.addChild(new DynamicBorder((str: string) => theme.fg("accent", str)));
+
+		return {
+			// PageUp/PageDown гортають список, а не fullscreen-транскрипт.
+			capturesViewportInput: selectList.capturesViewportInput,
+			render(width: number) {
+				return container.render(width);
+			},
+			invalidate() {
+				container.invalidate();
+			},
+			handleInput(data: string) {
+				// Backspace (DEL / BS) — стирати останній символ фільтра.
+				if (data === "\x7f" || data === "\x08") {
+					filter = filter.slice(0, -1);
+					selectList.setFilter(filter);
+				} else if (/^[\x20-\x7e]+$/.test(data)) {
+					// Друковані символи (у т.ч. paste) — дописувати у фільтр.
+					filter += data;
+					selectList.setFilter(filter);
+				} else {
+					// Arrow keys / Enter / Esc / PageUp/PageDown — кейстинги SelectList-а.
+					selectList.handleInput(data);
+				}
+				tui.requestRender();
+			},
+		};
+	});
+}
+
+/** Інтерактивний вибір неактивного агента для `/project-agents add` (baseName або undefined). */
+async function pickAgentFromList(ctx: ExtensionCommandContext): Promise<string | undefined> {
+	const disabled = listDisabledAgents();
+	const items: SelectItem[] = disabled.map((a) => ({
+		value: a.baseName,
+		label: a.agentName,
+		description: a.description.length > MAX_DESC_LEN ? `${a.description.slice(0, MAX_DESC_LEN - 1)}…` : a.description,
+	}));
+	return await pickFromList(ctx, `📦 Додати project-агента (${items.length} неактивних)`, items);
+}
+
+/**
+ * Елементи пошукового вибору агентів ПРОЄКТУ (джерело — манифест
+ * `<cwd>/.pi/agents.txt`): label — ім'я агента з джерела в AGENTS_DIR (або з
+ * frontmatter зматеріалізованого файла, якщо джерело зникло — тоді опис
+ * "(джерело не знайдено)"); у label — позначка стану: " ✅" файл
+ * зматеріалізовано в `<cwd>/.pi/agents/`, " ⚠️ не зматеріалізовано" — ще ні.
+ * value — ім'я з манифесту (саме воно знадобиться команді remove).
+ */
+function listProjectAgents(ctx: ExtensionCommandContext): SelectItem[] {
+	const names = readManifest(ctx.cwd);
+	const items: SelectItem[] = [];
+	const dir = projectAgentsDir(ctx.cwd);
+	for (const name of names) {
+		const source = findSource(name);
+		let label: string;
+		let description: string;
+		let materializedPath: string;
+		if (source) {
+			label = source.info.agentName;
+			description = source.info.description;
+			materializedPath = path.join(dir, `${source.info.agentName}.md`);
+		} else {
+			// Джерело в AGENTS_DIR зникло — fallback на frontmatter уже
+			// зматеріалізованого файла (якщо він лишився з попередньої сесії).
+			materializedPath = path.join(dir, `${name}.md`);
+			if (fs.existsSync(materializedPath)) {
+				const fm = readAgentFrontmatter(materializedPath);
+				label = typeof fm.name === "string" && fm.name.trim() ? fm.name.trim() : name;
+				description = typeof fm.description === "string" && fm.description.trim() ? fm.description.trim() : "(без опису)";
+			} else {
+				label = name;
+				description = "(джерело не знайдено)";
+			}
+		}
+		label += fs.existsSync(materializedPath) ? " ✅" : " ⚠️ не зматеріалізовано";
+		items.push({
+			value: name,
+			label,
+			description: description.length > MAX_DESC_LEN ? `${description.slice(0, MAX_DESC_LEN - 1)}…` : description,
+		});
+	}
+	items.sort((a, b) => a.label.localeCompare(b.label));
+	return items;
+}
 
 function errMessage(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
@@ -386,6 +509,10 @@ export default function (pi: ExtensionAPI) {
 			const rawName = rest[0] ?? "";
 			const name = normalizeAgentName(rawName);
 			switch (sub) {
+				case "":
+					// /project-agents без підкоманди — інтерактивне меню-вибір.
+					await cmdMenu(ctx);
+					break;
 				case "list":
 					cmdList(ctx);
 					break;
@@ -405,12 +532,41 @@ export default function (pi: ExtensionAPI) {
 function cmdUsage(ctx: ExtensionCommandContext, unknownSub?: string): void {
 	const lines = [
 		"ℹ️ /project-agents — project-агенти (манифест `.pi/agents.txt`)",
+		"  /project-agents            — інтерактивне меню (без аргументів)",
 		"  /project-agents list           — project-агенти + доступні неактивні",
-		"  /project-agents add [name]     — додати агента (без імені — інтерактивний вибір)",
-		"  /project-agents remove <name>  — прибрати агента з проєкту",
+		"  /project-agents add [name]     — додати агента (без імені — пошуковий список: друкуй для фільтра)",
+		"  /project-agents remove <name>  — прибрати агента (без імені — пошуковий вибір з агентів проєкту)",
 	];
 	if (unknownSub) lines.unshift(`⚠️ Невідома підкоманда: ${unknownSub}`);
 	ctx.ui.notify(lines.join("\n"), "info");
+}
+
+/**
+ * Інтерактивне меню при вході в `/project-agents` без підкоманди:
+ * пошуковий вибір дії (list / add / remove) замість ручного ввод.
+ */
+async function cmdMenu(ctx: ExtensionCommandContext): Promise<void> {
+	const items: SelectItem[] = [
+		{ value: "list", label: "📋 List — агенти проєкту + неактивні", description: "Показати манифест та доступні неактивні агенти" },
+		{ value: "add", label: "📦 Add — додати агента", description: "Пошуковий список неактивних агентів" },
+		{ value: "remove", label: "🗑 Remove — прибрати агента", description: "Пошуковий вибір з агентів проєкту" },
+	];
+	const picked = await pickFromList(ctx, "⚙️ /project-agents — оберіть дію", items);
+	if (!picked) {
+		ctx.ui.notify("ℹ️ Скасовано.", "info");
+		return;
+	}
+	switch (picked) {
+		case "list":
+			cmdList(ctx);
+			break;
+		case "add":
+			await cmdAdd(ctx, "", "");
+			break;
+		case "remove":
+			await cmdRemove(ctx, "", "");
+			break;
+	}
 }
 
 function cmdList(ctx: ExtensionCommandContext): void {
@@ -467,18 +623,12 @@ async function cmdAdd(ctx: ExtensionCommandContext, name: string, rawName: strin
 			ctx.ui.notify(`ℹ️ Немає неактивних агентів (${globalAgentsDir()}/*.md.disabled — порожньо).`, "info");
 			return;
 		}
-		const options = disabled.map((a) => `${a.agentName} — ${a.description}`);
-		const picked = await ctx.ui.select("📦 Додати project-агента", options);
+		const picked = await pickAgentFromList(ctx);
 		if (!picked) {
 			ctx.ui.notify("ℹ️ Додавання скасовано.", "info");
 			return;
 		}
-		const entry = disabled[options.indexOf(picked)];
-		if (!entry) {
-			ctx.ui.notify("❌ Не вдалося визначити вибраного агента — спробуйте /project-agents add <name>", "error");
-			return;
-		}
-		name = entry.baseName;
+		name = picked;
 	}
 
 	const source = findSource(name);
@@ -518,8 +668,21 @@ async function cmdRemove(ctx: ExtensionCommandContext, name: string, rawName: st
 		return;
 	}
 	if (!name) {
-		ctx.ui.notify("❌ Вкажіть агента: /project-agents remove <name>", "error");
-		return;
+		if (!ctx.hasUI) {
+			ctx.ui.notify("❌ Вкажіть агента: /project-agents remove <name>", "error");
+			return;
+		}
+		const items = listProjectAgents(ctx);
+		if (items.length === 0) {
+			ctx.ui.notify("ℹ️ У проєкті немає агентів — додайте: /project-agents add", "info");
+			return;
+		}
+		const picked = await pickFromList(ctx, `🗑 Видалити project-агента (${items.length} в проєкті)`, items);
+		if (!picked) {
+			ctx.ui.notify("ℹ️ Видалення скасовано.", "info");
+			return;
+		}
+		name = picked;
 	}
 
 	const manifest = readManifest(ctx.cwd);
