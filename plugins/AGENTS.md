@@ -75,8 +75,3 @@ Every `Agent` prompt you send to a subagent MUST follow this exact structure:
 - `documentation-engineer`: README, docstrings, and architecture documentation.
 - `code-reviewer`: Comprehensive code review (quality, security vulnerabilities, best practices).
 - `security-auditor`: Security audits, compliance assessments, risk evaluations.
-
-Project-specific (деактивовані глобально; увімкнути для проєкту через `/project-agents add <name>`):
-- `data-scientist`: Data cleaning, EDA, pandas/polars pipelines, statistical metrics.
-- `ml-engineer`: Model architecture, PyTorch/scikit-learn/transformers, training/inference optimization.
-- `mlops-engineer`: Experiment tracking (MLflow/W&B), model versioning, CI/CD for ML.
