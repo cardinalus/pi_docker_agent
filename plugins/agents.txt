@@ -1,16 +1,15 @@
-# Реєстр активних за замовчуванням кастомних агентів (по одному імені на рядок).
-# Формат як packages.txt: рядки з '#' та порожні рядки ігноруються.
-# Імена — без розширення .md; мають відповідати файлам у plugins/agents/.
-# Решта агентів каталогу встановлюються деактивованими (*.md.disabled) —
-# вмикати окремо: ./toggle-agent.sh enable <name> (або --all).
-# Реєстр синхронізується автоматично через toggle-agent.sh enable/disable.
-search-specialist
-refactoring-specialist
-python-pro
-docker-expert
-debugger
-test-automator
-surgeon-reviewer
-documentation-engineer
-code-reviewer
-security-auditor
+# Default agents (VoltAgent/awesome-claude-code-subagents)
+# Формат: category/agent-name (один запис на рядок; '#' — коментар,
+# порожні рядки ігноруються; розширення .md опційне).
+# install-agents.sh завантажує ці агенти з GitHub; уже встановлені —
+# пропускає (ідемпотентно, власні агенти не перевстановлюються).
+10-research-analysis/search-specialist
+06-developer-experience/refactoring-specialist
+02-language-specialists/python-pro
+03-infrastructure/docker-expert
+04-quality-security/debugger
+04-quality-security/test-automator
+04-quality-security/surgeon-reviewer
+06-developer-experience/documentation-engineer
+04-quality-security/code-reviewer
+04-quality-security/security-auditor
