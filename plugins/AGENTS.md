@@ -63,7 +63,8 @@
 - **Experiment tracking & deployment:** `mlops-engineer` (MLflow/W&B, model registry).
 - **Containerization & GPU env:** `docker-expert` → `surgeon-reviewer`.
 
-Ці агенти — project-specific: увімкнути для проєкту через `/project-agents add <name>`.
+Ці агенти — project-specific (категорія `05-data-ai` у VoltAgent): додати в проєкт через
+`/project-agents add <category>/<agent>` (напр. `add 05-data-ai/data-scientist`) або інтерактивно `/project-agents add`.
 
 ## 6. Шаблон промпта до субагентів
 
@@ -76,15 +77,16 @@
 
 ## 7. Каталог субагентів (використовуй точні імена)
 
-Активні — 11 агентів (10 каталожних + `Plan`, built-in):
+Активні — 11 агентів: 10 дефолтних із реєстру `plugins/agents.txt`
+(джерело: VoltAgent/awesome-claude-code-subagents) + `Plan` (built-in):
 
-- `search-specialist`: read-only exploration, import/usage tracing
+- `search-specialist`: targeted retrieval across multiple sources (advanced search strategies, query optimization)
 - `Plan`: refactor governance, dependency ordering, breaking-change prevention (built-in architect)
 - `refactoring-specialist`: modularization, legacy cleanup без behavior drift
 - `python-pro`: Python engineering, async logic, CLI/APIs
-- `docker-expert`: Dockerfiles, multi-stage builds, CUDA, docker-compose
-- `debugger`: traceback root-cause, CUDA OOM, bug resolution
-- `test-automator`: pytest suites (unit, integration, shape checks)
+- `docker-expert`: build, optimize та secure Docker images і orchestration для production
+- `debugger`: diagnose та fix bugs, root-cause з логів і стек-трейсів
+- `test-automator`: automated test frameworks, test scripts, CI/CD integration
 - `surgeon-reviewer`: post-edit audit (SHIP / NO-SHIP)
 - `documentation-engineer`: README, docstrings, architecture docs
 - `code-reviewer`: quality, security, best practices
